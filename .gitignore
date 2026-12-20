@@ -396,3 +396,6 @@ $RECYCLE.BIN/
 *.msp
 *.lnk
 *.generated.props
+
+# Local DriveOn compiler, SDK caches and build logs
+/.driveon/

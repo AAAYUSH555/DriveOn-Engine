@@ -98,6 +98,8 @@ var _palms := SurfaceTool.new()
 var _palm_v := 0
 var _grass := SurfaceTool.new()
 var _grass_v := 0
+var brush := preload("res://track_brush.gd").new()
+var line := preload("res://recovery_line.gd").new()
 var _stones := SurfaceTool.new()
 var _stone_v := 0
 var _rng := RandomNumberGenerator.new()
@@ -542,14 +544,9 @@ func _build_scenery() -> void:
 	add_child(palm_mi)
 
 	_grass.generate_normals()
-	var grass_mat := StandardMaterial3D.new()
-	grass_mat.vertex_color_use_as_albedo = true
-	grass_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	grass_mat.roughness = 0.88
-	grass_mat.metallic_specular = 0.16
 	var grass_mi := MeshInstance3D.new()
 	grass_mi.mesh = _grass.commit()
-	grass_mi.material_override = grass_mat
+	grass_mi.material_override = brush.surface()
 	grass_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(grass_mi)
 
@@ -593,12 +590,14 @@ func _quad_palm(a: Vector3, b: Vector3, c: Vector3, d: Vector3, tint: Color) -> 
 	for k in [0, 1, 2, 2, 1, 3]:
 		_palms.add_index(v + k)
 
-func _quad_grass(a: Vector3, b: Vector3, c: Vector3, d: Vector3, c_bot: Color, c_top: Color) -> void:
-	var v := _grass_v
-	_grass_v += 4
-	_grass.set_color(c_bot)
-	_grass.add_vertex(a)
-	_grass.add_vertex(b)
+func _quad_grass(a: Vector3, b: Vector3, c: Vector3, d: Vector3, c_bot: Color, c_top: Color, continued := false) -> void:
+	# Consecutive segments share the previous tip vertices, bend data and normals.
+	var v := _grass_v-2 if continued else _grass_v
+	if not continued:
+		_grass.set_color(c_bot)
+		_grass.add_vertex(a)
+		_grass.add_vertex(b)
+	_grass_v = v+4
 	_grass.set_color(c_top)
 	_grass.add_vertex(c)
 	_grass.add_vertex(d)
@@ -606,6 +605,7 @@ func _quad_grass(a: Vector3, b: Vector3, c: Vector3, d: Vector3, c_bot: Color, c
 		_grass.add_index(v + k)
 
 func _add_tuft(p: Vector3, h: float) -> void:
+	_grass.set_uv(brush.register(p,false))
 	# Multi-blade drooping tropical grass bunch with dark-root AO matching jungle turf underneath!
 	var base_shade := _rng.randf_range(0.75, 1.15)
 	var c_root := Color(0.032, 0.068, 0.014) * base_shade
@@ -622,9 +622,11 @@ func _add_tuft(p: Vector3, h: float) -> void:
 		var mid := root + (Vector3.UP * 0.56 + dir * 0.24) * h
 		var tip := root + (Vector3.UP * _rng.randf_range(0.68, 0.94) + dir * _rng.randf_range(0.45, 0.72)) * h
 		_quad_grass(root - side * w0, root + side * w0, mid - side * w1, mid + side * w1, c_root, c_mid)
-		_quad_grass(mid - side * w1, mid + side * w1, tip - side * 0.012, tip + side * 0.012, c_mid, c_tip)
+		_quad_grass(mid - side * w1, mid + side * w1, tip - side * 0.012, tip + side * 0.012, c_mid, c_tip,true)
 
 func _add_fern(p: Vector3, r: float) -> void:
+	p.y = ValleyMap.sample_height(p.x,p.z)-0.04
+	_grass.set_uv(brush.register(p,true))
 	# Slender 3-segment arching tropical fern blades (never wide flat polygon diamonds!)
 	var base_s := _rng.randf_range(0.76, 1.12)
 	var c_root := Color(0.020, 0.048, 0.010) * base_s
@@ -642,11 +644,12 @@ func _add_fern(p: Vector3, r: float) -> void:
 		var w1 := flen * 0.060
 		var w2 := flen * 0.038
 		_quad_grass(p - side * w0, p + side * w0, p1 - side * w1, p1 + side * w1, c_root, c_mid)
-		_quad_grass(p1 - side * w1, p1 + side * w1, p2 - side * w2, p2 + side * w2, c_mid, c_tip * 0.92)
-		_quad_grass(p2 - side * w2, p2 + side * w2, p3 - side * 0.008, p3 + side * 0.008, c_tip * 0.92, c_tip)
+		_quad_grass(p1 - side * w1, p1 + side * w1, p2 - side * w2, p2 + side * w2, c_mid, c_tip * 0.92,true)
+		_quad_grass(p2 - side * w2, p2 + side * w2, p3 - side * 0.008, p3 + side * 0.008, c_tip * 0.92, c_tip,true)
 
 func _add_rock(p: Vector3, r: float) -> void:
 	# Angular, stratified volcanic boulders (less potato-smooth!)
+	var hull := PackedVector3Array()
 	var start := _stone_v
 	_stone_v += 45
 	var yaw := _rng.randf() * TAU
@@ -661,16 +664,20 @@ func _add_rock(p: Vector3, r: float) -> void:
 			var rad: float = [0.82, 1.06, 0.86, 0.50, 0.02][j] * r * facet * _rng.randf_range(0.86, 1.12)
 			var y: float = [-0.46, 0.02, 0.46, 0.74, 0.86][j] * r * h
 			_stones.set_color(tone * (0.50 + 0.12 * float(j)))
-			_stones.add_vertex(p + Vector3(cos(a) * rad + y * skew_x, y + 0.08 * r * sin(3.0 * a), sin(a) * rad * 0.82 + y * skew_z))
+			var vertex := Vector3(cos(a) * rad + y * skew_x, y + 0.08 * r * sin(3.0 * a), sin(a) * rad * 0.82 + y * skew_z)
+			hull.append(vertex)
+			_stones.add_vertex(p+vertex)
 			if j > 0:
 				var v := start + (j - 1) * 9 + i
 				var b := start + (j - 1) * 9 + (i + 1) % 9
 				for k in [v, b, v + 9, b, b + 9, v + 9]:
 					_stones.add_index(k)
+	line.solid(self,p,hull,p+Vector3.UP*(r*h*0.55),r*h>0.84)
 
 func _add_palm(p: Vector3, h: float) -> void:
 	var lean := Vector3.FORWARD.rotated(Vector3.UP, _rng.randf() * TAU) * h * _rng.randf_range(0.14, 0.26)
 	var crown := p + Vector3.UP * h + lean
+	var trunk := PackedVector3Array()
 	var a := p
 	for j in 9:
 		var t := float(j + 1) / 9.0
@@ -679,8 +686,11 @@ func _add_palm(p: Vector3, h: float) -> void:
 		for i in 7:
 			var d := Vector3.FORWARD.rotated(Vector3.UP, float(i) * TAU / 7.0) * h * (0.022 - 0.005 * t)
 			var e := d.rotated(Vector3.UP, TAU / 7.0)
+			if j==0: trunk.append(a-p+d)
+			if j<4: trunk.append(b-p+d)
 			_quad_palm(a + d, a + e, b + d, b + e, tone)
 		a = b
+	line.solid(self,p,trunk,p+Vector3.UP*(h/9.0)+lean*(17.0/81.0),true)
 	for i in 15:
 		var dir := Vector3.FORWARD.rotated(Vector3.UP, 2.4 * float(i) + p.x)
 		var side := dir.cross(Vector3.UP)
@@ -837,6 +847,7 @@ func _ready() -> void:
 	_build_deformable_ground()
 	_build_island_and_water()
 	_build_scenery()
+	line.setup(self)
 	_spawn_car()
 	_setup_rain_and_hud()
 	_update_camera(1.0)
@@ -890,6 +901,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		KEY_T: drive = (drive + 1) % 3
 		KEY_C: view = (view + 1) % 3
 		KEY_V: view = 0 if view == 3 else 3
+		KEY_J: line.pending = true
 		KEY_R: reset_pending = true
 		KEY_L: get_tree().change_scene_to_file("res://lab.tscn")
 		KEY_ESCAPE: get_tree().quit()
@@ -921,6 +933,7 @@ func _lagoon_ford(_dt: float) -> float:
 func _physics_process(dt: float) -> void:
 	if reset_pending:
 		reset_pending = false
+		line.detach()
 		var sp: Vector2 = ValleyMap.LOOP_PTS[0]
 		var np := ValleyMap._catmull_pt(0.18)
 		var sy := ValleyMap.sample_height(sp.x, sp.y)
@@ -934,6 +947,8 @@ func _physics_process(dt: float) -> void:
 	_follow_vehicle()
 	_sync_bed()
 
+	line.tick(car,dt,float(Input.is_physical_key_pressed(KEY_K))-float(Input.is_physical_key_pressed(KEY_U)))
+	brush.tick(car,dt)
 	immersion = _lagoon_ford(dt)
 	car.set_drivetrain(495, GEARS[gear], SPLITS[drive])
 	car.set_inputs(
@@ -1020,6 +1035,7 @@ func _process(dt: float) -> void:
 		patch_mat.set_shader_parameter("impacts", rings)
 		patch_mat.set_shader_parameter("seconds", sim_time)
 
+	line.draw(car)
 	_update_camera(dt)
 	display_t -= dt
 	if display_t > 0.0:
@@ -1047,4 +1063,4 @@ func _process(dt: float) -> void:
 	readout.text = "%s%s  Soil %d%%  Puddle %.1f mm\nG Rain  F Fast sun  5 Dry  6 Soaked  7 Baked" % [
 		status, " 12x" if fast else "", roundi(max_wet * 100.0), max_w * 1000.0
 	]
-	stats.text = "WASD Drive  Space Handbrake  Q/E Gear  T 4WD/RWD/FWD  C Camera  V Flex  F5/F9 Save/Load Ruts  R Reset  L Lab  Esc"
+	stats.text = line.label()+"\nWASD Drive  Space Handbrake  Q/E Gear  T 4WD/RWD/FWD  C Camera  V Flex  F5/F9 Save/Load Ruts  R Reset  L Lab  Esc"

@@ -112,7 +112,7 @@ func _mat(col: Color) -> StandardMaterial3D:
 	return shared_mats[col]
 
 func _apply_terrain_textures(m: ShaderMaterial) -> void:
-	m.shader = preload("res://valley.gdshader")
+	m.shader = preload("res://valley_patch.gdshader") if m == patch_mat else preload("res://valley.gdshader")
 	m.set_shader_parameter("detail", SURFACE)
 	m.set_shader_parameter("tex_grass_alb", TEX_GRASS_ALB)
 	m.set_shader_parameter("tex_grass_nrm", TEX_GRASS_NRM)
@@ -255,7 +255,6 @@ func _build_deformable_ground() -> void:
 	patch_plane.subdivide_depth = grid_sz.y - 2
 
 	_apply_terrain_textures(patch_mat)
-	patch_mat.set_shader_parameter("is_patch", true)
 	var altitude := Image.create_from_data(ValleyMap.LUT_N,ValleyMap.LUT_N,false,Image.FORMAT_RF,ValleyMap._lut_h.to_byte_array())
 	patch_mat.set_shader_parameter("island_height", ImageTexture.create_from_image(altitude))
 
@@ -330,7 +329,6 @@ func _build_island_and_water() -> void:
 	st.generate_normals()
 
 	_apply_terrain_textures(static_mat)
-	static_mat.set_shader_parameter("is_patch", false)
 	static_mat.set_shader_parameter("window", mud.get_window_center())
 
 	var island := MeshInstance3D.new()

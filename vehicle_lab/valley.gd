@@ -259,7 +259,7 @@ func _build_deformable_ground() -> void:
 	patch_mat.set_shader_parameter("island_height", ImageTexture.create_from_image(altitude))
 
 	patch_mesh_inst = MeshInstance3D.new()
-	patch_mesh_inst.mesh = patch_plane
+	patch_mesh_inst.mesh = preload("res://ground_detail.gd").make(patch_plane)
 	patch_mesh_inst.material_override = patch_mat
 	patch_mesh_inst.extra_cull_margin = 75.0
 	patch_mesh_inst.position = mud.get_window_center()

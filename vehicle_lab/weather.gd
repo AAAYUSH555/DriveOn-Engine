@@ -121,10 +121,18 @@ func refresh(telemetry: Array[Dictionary]):
 				max_depth = depth
 				probe = w.contact_point
 	var state: Vector3 = bed.soil_at(probe)
+	# Check a tight neighborhood around the tyre so adjacent puddle water isn't missed!
+	var max_water := state.y
+	var max_wet := state.x
+	for oz in [-0.28, 0.0, 0.28]:
+		for ox in [-0.28, 0.0, 0.28]:
+			var s_n: Vector3 = bed.soil_at(probe + Vector3(ox, 0.0, oz))
+			max_water = maxf(max_water, s_n.y)
+			max_wet = maxf(max_wet, s_n.x)
 	var label := status
-	if drying and state.x <= 0.041 and state.y == 0:
+	if drying and max_wet <= 0.041 and max_water <= 0.0005:
 		label = "Sun-baked" if state.z >= 0.98 else "Dry"
-	readout.text = "%s%s    Soil %d%%    Puddle %.1f mm" % [label,"  12×" if fast else "",roundi(100*state.x),1000*state.y]
+	readout.text = "%s%s    Soil %d%%    Puddle %.1f mm" % [label,"  12×" if fast else "",roundi(100*max_wet),1000*max_water]
 	readout.text += "\nG  Rain     F  Fast sun     P  Rut camera"
 	readout.text += "\n5  Dry     6  Soaked     7  Sun-baked"
 	readout.text += "\n%s    Rut %.1f mm    Crust %d%%" % ["Contact" if max_depth > 0 else "Track probe",1000*bed.get_rut_depth(probe),roundi(100*state.z)]

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/templates/hash_map.h"
 #include "scene/3d/physics/static_body_3d.h"
 #include "scene/resources/3d/height_map_shape_3d.h"
 
@@ -18,11 +19,36 @@ class DriveOnMud3D : public StaticBody3D {
 	Vector<float> base;
 	Vector2i origin;
 	Callable sampler;
+	// Native C++ LUT sampler (zero GDScript callbacks during chunk shifts).
+	bool lut_valid = false;
+	PackedFloat32Array lut_heights;
+	PackedByteArray lut_materials;
+	Vector2i lut_size;
+	Vector2 lut_world_size;
+	Vector2 sample_lut(real_t p_x, real_t p_z) const;
+
+	// Sparse persistent archive of modified 3 m chunks (untouched chunks cost 0 bytes).
+	struct SavedChunk {
+		Vector<float> bed;
+		Vector<float> pack;
+		Vector<float> water;
+		Vector<uint8_t> wet;
+		Vector<uint8_t> crust;
+	};
+	HashMap<uint64_t, SavedChunk> archive;
+	uint64_t modified_tiles = 0;
+	static uint64_t chunk_key(int p_cx, int p_cz) {
+		return (uint64_t(uint32_t(p_cx)) << 32) | uint32_t(p_cz);
+	}
+	void save_tile_to_archive(int p_tx, int p_tz);
+	bool load_tile_from_archive(int p_tx, int p_tz);
+
 	float pool_level = -10000;
 	float ambient = 0.58f;
 	bool fill_pool = true;
 	int sampled = 0;
 	int refreshed = 0;
+	int restored = 0;
 	struct Profile {
 		float grip, wet_loss, drag, dry_sink, wet_sink, yield_rate;
 	};
@@ -35,6 +61,9 @@ class DriveOnMud3D : public StaticBody3D {
 	Vector3 center() const { return Vector3(origin.x * 3, 0, origin.y * 3); }
 	void shift(Vector2i p_origin, bool p_first);
 	float storage(int i) const {
+		if (climate[i].open_water) {
+			return 0;
+		}
 		return CLAMP(MAX(0.0f, pool_level - base[i]) - heights[i] - 0.001f, 0.0f, base[i] < pool_level ? 0.18f : 0.064f);
 	}
 	Vector<float> packing; // negative is churned soil, positive is consolidated
@@ -43,6 +72,7 @@ class DriveOnMud3D : public StaticBody3D {
 		float water = 0;
 		float crust = 0;
 		uint8_t surface = 0;
+		bool open_water = false;
 	};
 	Vector<Cell> climate;
 	Vector<uint8_t> moisture_map;
@@ -63,7 +93,13 @@ protected:
 public:
 	DriveOnMud3D();
 	void configure_ground(Callable p_sampler, Vector2i p_chunks, real_t p_water_level);
+	void configure_ground_lut(const PackedFloat32Array &p_heights, const PackedByteArray &p_materials, Vector2i p_lut_size, Vector2 p_world_size, Vector2i p_chunks, real_t p_water_level);
 	bool stream_ground(Vector3 p_focus);
+	void clear_archive();
+	int get_archived_chunk_count() const { return archive.size(); }
+	int get_restored_chunks() const { return restored; }
+	Error save_tracks(const String &p_path);
+	Error load_tracks(const String &p_path);
 	Dictionary get_materials() const;
 	void set_materials(const Dictionary &p_profiles);
 	Vector3 get_window_center() const { return center(); }
@@ -73,6 +109,7 @@ public:
 	void reset_soil();
 	void set_soil_preset(int p_mode);
 	bool advance_weather(real_t p_seconds, bool p_rain, real_t p_sun);
+	bool has_open_water(Vector3 p_world) const;
 	Vector3 soil_at(Vector3 p_world) const;
 	Vector<uint8_t> get_moisture_map() const { return moisture_map; }
 	int get_revision() const { return revision; }

@@ -53,14 +53,16 @@ var last_wheel := PackedFloat32Array([-1,-1,-1,-1])
 var next_upload := 0.0
 
 func wheel_ring(index: int, state: Dictionary):
-	var speed := absf(state.patch_speed)
-	if speed<0.06 or now-last_wheel[index]<clampf(0.23/speed,0.072,0.22): return
+	var wheel_rim := absf(state.speed_rad_s) * 0.39
+	var speed := maxf(absf(state.patch_speed), wheel_rim * 0.85)
+	if speed<0.06 or now-last_wheel[index]<clampf(0.19/speed,0.055,0.20): return
 	var p: Vector3 = state.contact_point
 	var depth: float = bed.soil_at(p).y
 	if depth<=0.0005: return
 	last_wheel[index] = now
 	var local: Vector3 = bed.to_local(p)
-	rings[ring] = Vector4(local.x,local.z,now,sqrt(gravity*depth))
+	var wave_c := clampf(sqrt(gravity*maxf(depth,0.015)) + speed * 0.08, 0.35, 1.8)
+	rings[ring] = Vector4(local.x,local.z,now,wave_c)
 	ring = (ring+1)%8
 	last_hit = now
 	if now>=next_upload:
@@ -78,6 +80,6 @@ func draw(dt: float, raining: bool):
 		rain_mat.set_shader_parameter("relative_velocity",relative.limit_length(48))
 		rain_mat.set_shader_parameter("seconds",rain_time)
 	last_eye = eye
-	if now-last_hit < 0.83:
+	if now-last_hit < 1.25:
 		bed.mat.set_shader_parameter("impacts",rings)
 		bed.mat.set_shader_parameter("seconds",now)

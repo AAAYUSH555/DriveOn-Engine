@@ -12,6 +12,8 @@ void DriveOnVehicle3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_tyre_pressure", "index", "psi"), &DriveOnVehicle3D::set_tyre_pressure);
 	ClassDB::bind_method(D_METHOD("setup_wheel", "index", "mount", "radius", "inertia", "rest", "travel", "spring", "damping"), &DriveOnVehicle3D::setup_wheel);
 	ClassDB::bind_method(D_METHOD("set_drivetrain", "peak_nm", "ratio", "front_share"), &DriveOnVehicle3D::set_drivetrain);
+	ClassDB::bind_method(D_METHOD("set_water_body", "level", "flow_velocity"), &DriveOnVehicle3D::set_water_body);
+	ClassDB::bind_method(D_METHOD("get_max_water_depth"), &DriveOnVehicle3D::get_max_water_depth);
 	ClassDB::bind_method(D_METHOD("set_inputs", "throttle", "brake", "steer", "handbrake"), &DriveOnVehicle3D::set_inputs);
 	ClassDB::bind_method(D_METHOD("reset_wheels"), &DriveOnVehicle3D::reset_wheels);
 	ClassDB::bind_method(D_METHOD("get_wheel_pose", "index"), &DriveOnVehicle3D::get_wheel_pose);
@@ -54,6 +56,12 @@ void DriveOnVehicle3D::set_drivetrain(real_t p_peak_nm, real_t p_ratio, real_t p
 	peak_torque = MAX(p_peak_nm, 0);
 	reduction = CLAMP(p_ratio, -80, 80);
 	front_share = CLAMP(p_front_share, 0, 1);
+}
+
+void DriveOnVehicle3D::set_water_body(real_t p_level, Vector3 p_flow_velocity) {
+	ERR_FAIL_COND(!Math::is_finite(p_level) || !p_flow_velocity.is_finite());
+	water_level = p_level;
+	water_flow = p_flow_velocity;
 }
 
 void DriveOnVehicle3D::set_inputs(real_t p_throttle, real_t p_brake, real_t p_steer, real_t p_handbrake) {
@@ -165,6 +173,7 @@ void DriveOnVehicle3D::_body_state_changed(PhysicsDirectBodyState3D *p_state) {
 	rack = approach(rack, steering * 0.56, 1.6 * dt);
 	const real_t wheelbase = Math::abs(wheels[2].mount.z - wheels[0].mount.z);
 	const real_t turn = Math::tan(rack);
+	max_water_depth = 0;
 	for (int i = 0; i < 4; ++i) {
 		Wheel &w = wheels[i];
 		const real_t share = i < 2 ? front_share : 1 - front_share;
@@ -326,7 +335,7 @@ void DriveOnVehicle3D::_body_state_changed(PhysicsDirectBodyState3D *p_state) {
 				const Vector3 surface = mud->soil_at(hit.position);
 				w.wetness = surface.x;
 				w.immersion = surface.y;
-				if (w.load > 10 && w.wetness > 0.40 && Math::abs(w.slip) > 0.8) {
+				if (w.load > 10 && w.wetness > 0.40 && !mud->has_open_water(hit.position) && Math::abs(w.slip) > 0.8) {
 					const real_t cut = MIN(1, mud->get_rut_depth(hit.position) / 0.08);
 					const real_t pickup = (w.wetness - 0.40) * MIN(15, Math::abs(w.slip) - 0.8) * (0.80 + 0.24 * cut);
 					w.coating += (1 - w.coating) * MIN(1, pickup * dt);
@@ -340,6 +349,26 @@ void DriveOnVehicle3D::_body_state_changed(PhysicsDirectBodyState3D *p_state) {
 			}
 			if (!mud && hit.collider && hit.collider->has_meta(SNAME("ford_level"))) {
 				w.immersion = MAX(0, real_t(hit.collider->get_meta(SNAME("ford_level"))) - hit.position.y);
+			}
+			// Per-corner native buoyancy + quadratic hydrodynamic drag relative to flowing current!
+			if (water_level > -9000.0 && (!mud || mud->has_open_water(hit.position))) {
+				const Vector3 wheel_center = frame.xform(w.mount - Vector3(0, w.length, 0));
+				const real_t sub = CLAMP(water_level - (wheel_center.y - w.radius), 0.0, 2.0 * w.radius);
+				if (sub > 0.001) {
+					w.immersion = MAX(w.immersion, sub);
+					max_water_depth = MAX(max_water_depth, sub);
+					const real_t sub_frac = CLAMP(sub / (2.0 * w.radius), 0.0, 1.0);
+					// Buoyant tyre/air-pocket lift (gentle realistic lift, keeps heavy rig planted).
+					const real_t buoy_n = 1000.0 * 9.81 * (0.048 * sub_frac + 0.095 * sub_frac * sub_frac);
+					const Vector3 corner_rel = wheel_center - frame.origin;
+					const Vector3 corner_vel = linear + angular.cross(wheel_center - com);
+					const Vector3 v_rel = Vector3(corner_vel.x - water_flow.x, corner_vel.y * 0.35, corner_vel.z - water_flow.z);
+					const real_t v_mag = v_rel.length();
+					// Quadratic drag per corner so hitting deeper water on one side pulls the steering naturally!
+					const real_t drag_mag = MIN(18000.0, 520.0 * sub_frac * (0.6 + 0.4 * sub_frac) * v_mag * v_mag);
+					const Vector3 hydro_f = Vector3(0, buoy_n, 0) - (v_mag > 0.01 ? v_rel * (drag_mag / v_mag) : Vector3());
+					p_state->apply_impulse(hydro_f * dt, corner_rel);
+				}
 			}
 			// Washing scales with the distance the tread moves under water.
 			if (w.load > 10 && w.immersion > 0 && w.coating > 0) {

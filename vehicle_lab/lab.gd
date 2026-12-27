@@ -340,7 +340,8 @@ func sync_wheels() -> void:
 			var clearance: float = (hub.origin-state.contact_point).dot(state.contact_normal)
 			patch = Vector4(down.x,down.y,down.z,clampf(clearance,0.29,0.42))
 		tyre_materials[i].set_shader_parameter("patch",patch)
-		if state.contact and state.immersion>0.0005:
+		var in_rut_water: bool = state.contact and mud.soil_at(state.contact_point).y > 0.0005
+		if state.contact and (state.immersion>0.0005 or in_rut_water):
 			weather.spray.wheel_ring(i,state)
 		var top := Vector3(pose.origin.x*0.68,0.33,pose.origin.z)
 		var span := pose.origin - top

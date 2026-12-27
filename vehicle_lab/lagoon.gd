@@ -46,6 +46,9 @@ func daylight(camera: Camera3D):
 	sun.light_color = Color("fff0d1")
 	sun.light_energy = 1.74
 	sun.shadow_enabled = true
+	sun.shadow_bias = 0.085
+	sun.shadow_normal_bias = 2.6
+	sun.shadow_blur = 1.15
 	sun.directional_shadow_max_distance = 76
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	add_child(sun)

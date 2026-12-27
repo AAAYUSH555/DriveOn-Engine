@@ -1,11 +1,19 @@
 #include "driveon_mud_3d.h"
 #include "driveon_profile.h"
 
+#include "core/io/dir_access.h"
+#include "core/io/file_access.h"
 #include "core/object/class_db.h"
 
 void DriveOnMud3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("configure_ground", "sampler", "chunks", "water_level"), &DriveOnMud3D::configure_ground);
+	ClassDB::bind_method(D_METHOD("configure_ground_lut", "heights", "materials", "lut_size", "world_size", "chunks", "water_level"), &DriveOnMud3D::configure_ground_lut);
 	ClassDB::bind_method(D_METHOD("stream_ground", "focus"), &DriveOnMud3D::stream_ground);
+	ClassDB::bind_method(D_METHOD("clear_archive"), &DriveOnMud3D::clear_archive);
+	ClassDB::bind_method(D_METHOD("get_archived_chunk_count"), &DriveOnMud3D::get_archived_chunk_count);
+	ClassDB::bind_method(D_METHOD("get_restored_chunks"), &DriveOnMud3D::get_restored_chunks);
+	ClassDB::bind_method(D_METHOD("save_tracks", "path"), &DriveOnMud3D::save_tracks);
+	ClassDB::bind_method(D_METHOD("load_tracks", "path"), &DriveOnMud3D::load_tracks);
 	ClassDB::bind_method(D_METHOD("get_window_center"), &DriveOnMud3D::get_window_center);
 	ClassDB::bind_method(D_METHOD("get_grid_size"), &DriveOnMud3D::get_grid_size);
 	ClassDB::bind_method(D_METHOD("get_base_heights"), &DriveOnMud3D::get_base_heights);
@@ -76,6 +84,9 @@ void DriveOnMud3D::configure_ground(Callable p_sampler, Vector2i p_chunks, real_
 		tiles[t].unref();
 	}
 	sampler = p_sampler;
+	lut_valid = false;
+	archive.clear();
+	modified_tiles = 0;
 	pool_level = p_water_level;
 	ambient = 0.58f;
 	fill_pool = true;
@@ -85,12 +96,263 @@ void DriveOnMud3D::configure_ground(Callable p_sampler, Vector2i p_chunks, real_
 	ROWS = NZ * SPAN + 1;
 	TILES = NX * NZ;
 	ALL_TILES = (uint64_t(1) << TILES) - 1;
+	origin = Vector2i();
 	shift(Vector2i(), true);
+}
+
+void DriveOnMud3D::configure_ground_lut(const PackedFloat32Array &p_heights, const PackedByteArray &p_materials, Vector2i p_lut_size, Vector2 p_world_size, Vector2i p_chunks, real_t p_water_level) {
+	const int64_t expected = int64_t(p_lut_size.x) * int64_t(p_lut_size.y);
+	ERR_FAIL_COND(p_lut_size.x < 2 || p_lut_size.y < 2 || p_heights.size() != expected || p_materials.size() != expected);
+	ERR_FAIL_COND(!p_world_size.is_finite() || p_world_size.x <= 1 || p_world_size.y <= 1);
+	ERR_FAIL_COND(p_chunks.x < 1 || p_chunks.y < 1 || int64_t(p_chunks.x) * p_chunks.y > MAX_CHUNKS);
+	ERR_FAIL_COND(!Math::is_finite(p_water_level));
+	for (int t = 0; t < TILES; ++t) {
+		remove_shape_owner(owners[t]);
+		tiles[t].unref();
+	}
+	sampler = Callable();
+	lut_heights = p_heights;
+	lut_materials = p_materials;
+	lut_size = p_lut_size;
+	lut_world_size = p_world_size;
+	lut_valid = true;
+	archive.clear();
+	modified_tiles = 0;
+	pool_level = p_water_level;
+	ambient = 0.58f;
+	fill_pool = true;
+	NX = p_chunks.x;
+	NZ = p_chunks.y;
+	SIDE = NX * SPAN + 1;
+	ROWS = NZ * SPAN + 1;
+	TILES = NX * NZ;
+	ALL_TILES = (uint64_t(1) << TILES) - 1;
+	origin = Vector2i();
+	shift(Vector2i(), true);
+}
+
+Vector2 DriveOnMud3D::sample_lut(real_t p_x, real_t p_z) const {
+	const real_t u = (p_x + lut_world_size.x * 0.5) / lut_world_size.x * (lut_size.x - 1);
+	const real_t v = (p_z + lut_world_size.y * 0.5) / lut_world_size.y * (lut_size.y - 1);
+	if (u < 0 || v < 0 || u >= lut_size.x - 1 || v >= lut_size.y - 1) {
+		return Vector2(-2.2, 1.0);
+	}
+	const int ix = int(u);
+	const int iz = int(v);
+	const real_t fx = u - ix;
+	const real_t fz = v - iz;
+	const int row0 = iz * lut_size.x + ix;
+	const int row1 = row0 + lut_size.x;
+	const float *hp = lut_heights.ptr();
+	const real_t h0 = Math::lerp(hp[row0], hp[row0 + 1], float(fx));
+	const real_t h1 = Math::lerp(hp[row1], hp[row1 + 1], float(fx));
+	const int ni = row0 + (fx > 0.5 ? 1 : 0) + (fz > 0.5 ? lut_size.x : 0);
+	return Vector2(Math::lerp(h0, h1, fz), real_t(lut_materials[ni]));
+}
+
+void DriveOnMud3D::clear_archive() {
+	archive.clear();
+	modified_tiles = 0;
+}
+
+void DriveOnMud3D::save_tile_to_archive(int p_tx, int p_tz) {
+	const int cx = origin.x + p_tx;
+	const int cz = origin.y + p_tz;
+	const int sx = p_tx * SPAN;
+	const int sz = p_tz * SPAN;
+	const int cells_n = SPAN * SPAN;
+	bool any_change = false;
+	const float *bed = heights.ptr();
+	const float *pack = packing.ptr();
+	const Cell *cells = climate.ptr();
+	for (int z = 0; z < SPAN && !any_change; ++z) {
+		for (int x = 0; x < SPAN; ++x) {
+			const int i = (sz + z) * SIDE + (sx + x);
+			if (Math::abs(bed[i]) > 0.0005f || Math::abs(pack[i]) > 0.001f || cells[i].crust > 0.004f) {
+				any_change = true;
+				break;
+			}
+		}
+	}
+	if (!any_change) {
+		archive.erase(chunk_key(cx, cz));
+		return;
+	}
+	SavedChunk sc;
+	sc.bed.resize(cells_n);
+	sc.pack.resize(cells_n);
+	sc.water.resize(cells_n);
+	sc.wet.resize(cells_n);
+	sc.crust.resize(cells_n);
+	float *db = sc.bed.ptrw(), *dp = sc.pack.ptrw(), *dw = sc.water.ptrw();
+	uint8_t *dwet = sc.wet.ptrw(), *dcr = sc.crust.ptrw();
+	for (int z = 0; z < SPAN; ++z) {
+		for (int x = 0; x < SPAN; ++x) {
+			const int i = (sz + z) * SIDE + (sx + x);
+			const int k = z * SPAN + x;
+			db[k] = bed[i];
+			dp[k] = pack[i];
+			dw[k] = cells[i].water;
+			dwet[k] = uint8_t(CLAMP(cells[i].wet * 255.0f + 0.5f, 0.0f, 255.0f));
+			dcr[k] = uint8_t(CLAMP(cells[i].crust * 255.0f + 0.5f, 0.0f, 255.0f));
+		}
+	}
+	archive[chunk_key(cx, cz)] = sc;
+}
+
+bool DriveOnMud3D::load_tile_from_archive(int p_tx, int p_tz) {
+	const int cx = origin.x + p_tx;
+	const int cz = origin.y + p_tz;
+	const uint64_t key = chunk_key(cx, cz);
+	const SavedChunk *sc = archive.getptr(key);
+	if (!sc) {
+		return false;
+	}
+	const int sx = p_tx * SPAN;
+	const int sz = p_tz * SPAN;
+	float *bed = heights.ptrw();
+	float *pack = packing.ptrw();
+	Cell *cells = climate.ptrw();
+	uint8_t *pixels = moisture_map.ptrw();
+	const float *sb = sc->bed.ptr(), *sp = sc->pack.ptr(), *sw = sc->water.ptr();
+	const uint8_t *swet = sc->wet.ptr(), *scr = sc->crust.ptr();
+	for (int z = 0; z < SPAN; ++z) {
+		for (int x = 0; x < SPAN; ++x) {
+			const int i = (sz + z) * SIDE + (sx + x);
+			const int k = z * SPAN + x;
+			bed[i] = sb[k];
+			pack[i] = sp[k];
+			Cell &c = cells[i];
+			c.water = sw[k];
+			c.wet = float(swet[k]) / 255.0f;
+			c.crust = float(scr[k]) / 255.0f;
+			pixels[4 * i] = swet[k];
+			pixels[4 * i + 1] = uint8_t(MIN(255.0f, c.water * 1275.0f + 0.5f));
+			pixels[4 * i + 2] = scr[k];
+		}
+	}
+	modified_tiles |= uint64_t(1) << (p_tz * NX + p_tx);
+	return true;
+}
+
+Error DriveOnMud3D::save_tracks(const String &p_path) {
+	// Flush active modified tiles into the archive before writing to disk.
+	for (int t = 0; t < TILES; ++t) {
+		if (modified_tiles & (uint64_t(1) << t)) {
+			save_tile_to_archive(t % NX, t / NX);
+		}
+	}
+	// Complete the new file beside the current save before retiring it.
+	const String temp = p_path + ".writing";
+	const String backup = p_path + ".previous";
+	Ref<FileAccess> f = FileAccess::open(temp, FileAccess::WRITE);
+	if (f.is_null()) {
+		return ERR_CANT_CREATE;
+	}
+	if (!f->store_buffer((const uint8_t *)"DRVT", 4) || !f->store_32(1) ||
+			!f->store_32(SPAN) || !f->store_32(archive.size())) {
+		return ERR_FILE_CANT_WRITE;
+	}
+	const int cells_n = SPAN * SPAN;
+	for (const KeyValue<uint64_t, SavedChunk> &E : archive) {
+		const SavedChunk &sc = E.value;
+		if (!f->store_64(E.key) ||
+				!f->store_buffer((const uint8_t *)sc.bed.ptr(), cells_n * sizeof(float)) ||
+				!f->store_buffer((const uint8_t *)sc.pack.ptr(), cells_n * sizeof(float)) ||
+				!f->store_buffer((const uint8_t *)sc.water.ptr(), cells_n * sizeof(float)) ||
+				!f->store_buffer(sc.wet.ptr(), cells_n) || !f->store_buffer(sc.crust.ptr(), cells_n)) {
+			return ERR_FILE_CANT_WRITE;
+		}
+	}
+	f->flush();
+	if (f->get_error() != OK) {
+		return ERR_FILE_CANT_WRITE;
+	}
+	f->close();
+	const bool existing = FileAccess::exists(p_path);
+	if (existing && DirAccess::rename_absolute(p_path, backup) != OK) {
+		return ERR_FILE_CANT_WRITE;
+	}
+	const Error result = DirAccess::rename_absolute(temp, p_path);
+	if (result != OK && existing) {
+		DirAccess::rename_absolute(backup, p_path);
+	}
+	return result;
+}
+
+Error DriveOnMud3D::load_tracks(const String &p_path) {
+	Ref<FileAccess> f = FileAccess::open(p_path, FileAccess::READ);
+	if (f.is_null()) {
+		return ERR_FILE_NOT_FOUND;
+	}
+	uint8_t magic[4] = {};
+	if (f->get_length() < 16 || f->get_buffer(magic, 4) != 4 ||
+			memcmp(magic, "DRVT", 4) != 0 || f->get_32() != 1 || int(f->get_32()) != SPAN) {
+		return ERR_FILE_CORRUPT;
+	}
+	const uint32_t count = f->get_32();
+	constexpr int cells_n = SPAN * SPAN;
+	constexpr uint64_t bytes = cells_n * sizeof(float);
+	constexpr uint64_t record_size = 8 + 3 * bytes + 2 * cells_n;
+	if (count > 200000 || f->get_length() != 16 + record_size * count) {
+		return ERR_FILE_CORRUPT;
+	}
+	// A failed read must leave both live contacts and the archive unchanged.
+	HashMap<uint64_t, SavedChunk> incoming;
+	for (uint32_t n = 0; n < count; ++n) {
+		const uint64_t key = f->get_64();
+		if (incoming.has(key)) {
+			return ERR_FILE_CORRUPT;
+		}
+		SavedChunk sc;
+		sc.bed.resize(cells_n);
+		sc.pack.resize(cells_n);
+		sc.water.resize(cells_n);
+		sc.wet.resize(cells_n);
+		sc.crust.resize(cells_n);
+		if (f->get_buffer((uint8_t *)sc.bed.ptrw(), bytes) != bytes ||
+				f->get_buffer((uint8_t *)sc.pack.ptrw(), bytes) != bytes ||
+				f->get_buffer((uint8_t *)sc.water.ptrw(), bytes) != bytes ||
+				f->get_buffer(sc.wet.ptrw(), cells_n) != cells_n ||
+				f->get_buffer(sc.crust.ptrw(), cells_n) != cells_n) {
+			return ERR_FILE_CORRUPT;
+		}
+		for (int i = 0; i < cells_n; ++i) {
+			if (!Math::is_finite(sc.bed[i]) || Math::abs(sc.bed[i]) > 0.5f ||
+					!Math::is_finite(sc.pack[i]) || Math::abs(sc.pack[i]) > 1.0f ||
+					!Math::is_finite(sc.water[i]) || sc.water[i] < 0 || sc.water[i] > 2.0f) {
+				return ERR_FILE_CORRUPT;
+			}
+		}
+		incoming.insert(key, sc);
+	}
+	// Replace the entire snapshot. Ruts made after saving must also disappear
+	// from active tiles with no record in the loaded file.
+	reset_soil();
+	archive = std::move(incoming);
+	restored = 0;
+	for (int t = 0; t < TILES; ++t) {
+		if (load_tile_from_archive(t % NX, t / NX)) {
+			++restored;
+		}
+	}
+	publish();
+	return OK;
+}
+
+bool DriveOnMud3D::has_open_water(Vector3 p_world) const {
+	const Vector3 local = to_local(p_world) - center();
+	const int x = int(Math::round(local.x * GRID + (SIDE - 1) * 0.5));
+	const int z = int(Math::round(local.z * GRID + (ROWS - 1) * 0.5));
+	return x >= 0 && z >= 0 && x < SIDE && z < ROWS && climate[z * SIDE + x].open_water;
 }
 
 bool DriveOnMud3D::stream_ground(Vector3 p_focus) {
 	const Vector3 local = to_local(p_focus);
-	const Vector2i target(Math::round(local.x / 3), Math::round(local.z / 3));
+	// Hysteresis prevents a parked vehicle oscillating across a chunk boundary.
+	const Vector3 offset = local - center();
+	const Vector2i target(Math::abs(offset.x) > 1.65 ? int(Math::round(local.x / 3)) : origin.x,
+			Math::abs(offset.z) > 1.65 ? int(Math::round(local.z / 3)) : origin.y);
 	if (target == origin) {
 		return false;
 	}
@@ -99,9 +361,20 @@ bool DriveOnMud3D::stream_ground(Vector3 p_focus) {
 }
 
 // One integer lattice for all chunks. Move the bounded working set only at
-// chunk crossings. Retain exact tyre histories and Jolt owners in the overlap.
+// chunk crossings. Retain exact tyre histories in overlap AND archive evicted
+// modified chunks in memory (with optional save_tracks/load_tracks disk persistence).
 void DriveOnMud3D::shift(Vector2i p_origin, bool p_first) {
 	const Vector2i delta = p_origin - origin;
+	if (!p_first) {
+		// Archive any outgoing tile that actually has modified ruts/compaction/crust.
+		for (int t = 0; t < TILES; ++t) {
+			const int nx = t % NX - delta.x;
+			const int nz = t / NX - delta.y;
+			if ((nx < 0 || nx >= NX || nz < 0 || nz >= NZ) && (modified_tiles & (uint64_t(1) << t))) {
+				save_tile_to_archive(t % NX, t / NX);
+			}
+		}
+	}
 	origin = p_origin;
 	const int count = SIDE * ROWS;
 	Vector<float> old_base, old_bed, old_pack;
@@ -119,7 +392,8 @@ void DriveOnMud3D::shift(Vector2i p_origin, bool p_first) {
 	Cell *cells = climate.ptrw();
 	uint8_t *pixels = moisture_map.ptrw();
 	sampled = 0;
-	const bool procedural = sampler.is_valid();
+	restored = 0;
+	const bool procedural = lut_valid || sampler.is_valid();
 	for (int z = 0; z < ROWS; ++z) {
 		const int oz = z + delta.y * SPAN;
 		for (int x = 0; x < SIDE; ++x) {
@@ -134,7 +408,11 @@ void DriveOnMud3D::shift(Vector2i p_origin, bool p_first) {
 				c = old_cells[from];
 			} else {
 				Vector2 sample;
-				if (procedural) {
+				if (lut_valid) {
+					sample = sample_lut((x + origin.x * SPAN - (SIDE - 1) * 0.5) / GRID,
+							(z + origin.y * SPAN - (ROWS - 1) * 0.5) / GRID);
+					++sampled;
+				} else if (procedural) {
 					const Variant v = sampler.call((x + origin.x * SPAN - (SIDE - 1) * 0.5) / GRID,
 							(z + origin.y * SPAN - (ROWS - 1) * 0.5) / GRID);
 					sample = v.get_type() == Variant::VECTOR2 ? Vector2(v) : Vector2(real_t(v), 0);
@@ -143,14 +421,46 @@ void DriveOnMud3D::shift(Vector2i p_origin, bool p_first) {
 				ground[i] = Math::is_finite(sample.x) ? sample.x : 0;
 				bed[i] = pack[i] = 0;
 				c = Cell();
-				c.surface = uint8_t(CLAMP(sample.y, 0, 3));
+				// LUT bit 7 marks a connected body of water. The low bits
+				// still select the substrate (e.g. sand below a ford).
+				c.open_water = lut_valid && sample.y >= 128;
+				c.surface = uint8_t(CLAMP(sample.y - (c.open_water ? 128 : 0), 0, 3));
 				c.water = fill_pool ? storage(i) : 0;
-				c.wet = c.water > 0 ? 1 : ambient;
+				c.wet = (c.open_water || c.water > 0) ? 1 : ambient;
 			}
 			pixels[4 * i] = uint8_t(c.wet * 255 + 0.5f);
 			pixels[4 * i + 1] = uint8_t(MIN(255.0f, c.water * 1275 + 0.5f));
 			pixels[4 * i + 2] = uint8_t(c.crust * 255 + 0.5f);
 			pixels[4 * i + 3] = c.surface * 85;
+		}
+	}
+
+	uint64_t shared_edges = 0;
+	const uint64_t prev_mod = modified_tiles;
+	modified_tiles = 0;
+	// Restore saved chunks for newly entered tiles & carry modified flags for overlapping tiles.
+	for (int t = 0; t < TILES; ++t) {
+		const int tx = t % NX;
+		const int tz = t / NX;
+		const int ox = tx + delta.x;
+		const int oz = tz + delta.y;
+		if (!p_first && ox >= 0 && ox < NX && oz >= 0 && oz < NZ) {
+			if (prev_mod & (uint64_t(1) << (oz * NX + ox))) {
+				modified_tiles |= uint64_t(1) << t;
+			}
+		} else if (!p_first && archive.size() > 0 && load_tile_from_archive(tx, tz)) {
+			// A restored tile owns its north and west border vertices.
+			// Republish any retained shape sharing these samples.
+			if (tx > 0) {
+				shared_edges |= uint64_t(1) << (t - 1);
+			}
+			if (tz > 0) {
+				shared_edges |= uint64_t(1) << (t - NX);
+				if (tx > 0) {
+					shared_edges |= uint64_t(1) << (t - NX - 1);
+				}
+			}
+			++restored;
 		}
 	}
 
@@ -161,7 +471,7 @@ void DriveOnMud3D::shift(Vector2i p_origin, bool p_first) {
 		old_owners[t] = owners[t];
 	}
 	const uint64_t pending = dirty;
-	dirty = 0;
+	dirty = shared_edges;
 	weather_tiles = ALL_TILES;
 	refreshed = 0;
 	for (int t = 0; t < TILES; ++t) {
@@ -207,6 +517,7 @@ void DriveOnMud3D::mark(int p_x, int p_z) {
 		for (int x = (p_x - 1) / SPAN; x <= MIN(NX - 1, p_x / SPAN); ++x) {
 			const uint64_t bit = uint64_t(1) << (z * NX + x);
 			dirty |= bit;
+			modified_tiles |= bit;
 			weather_tiles |= bit | (bit >> NX) | ((bit << NX) & ALL_TILES);
 			if (x > 0) {
 				weather_tiles |= bit >> 1;
@@ -221,6 +532,8 @@ void DriveOnMud3D::mark(int p_x, int p_z) {
 void DriveOnMud3D::reset_soil() {
 	heights.fill(0);
 	packing.fill(0);
+	archive.clear();
+	modified_tiles = 0;
 	dirty = weather_tiles = ALL_TILES;
 	for (int i = 0; i < SIDE * ROWS; ++i) {
 		climate.write[i].water = fill_pool ? storage(i) : 0;
@@ -337,6 +650,9 @@ Vector2 DriveOnMud3D::press_tyre(Vector3 p_point, Vector3 p_heading, real_t p_wi
 				continue;
 			}
 			const int target = tz * SIDE + tx;
+			if (fluid[target].open_water) {
+				continue;
+			}
 			const float rise = base[target] + heights[target] - base[nearest] - heights[nearest];
 			if (rise > fluid[nearest].water + MIN(0.12, travel * travel / 19.62)) {
 				continue;
@@ -408,6 +724,26 @@ Vector2 DriveOnMud3D::press_tyre(Vector3 p_point, Vector3 p_heading, real_t p_wi
 			}
 			bed[index] -= push;
 			mark(col, row);
+			// Wet soil angle-of-repose slump: prevent razor-steep single-cell crater
+			// cliffs when spinning in place so ruts form smooth sloped mud bowls.
+			const float max_step = (0.042f - 0.017f * cell.wet) * (0.45f + 0.55f * softness);
+			const int n_dx[4] = { -1, 1, 0, 0 };
+			const int n_dz[4] = { 0, 0, -1, 1 };
+			for (int k = 0; k < 4; ++k) {
+				const int nx = col + n_dx[k];
+				const int nz = row + n_dz[k];
+				if (nx <= 0 || nx >= SIDE - 1 || nz <= 0 || nz >= ROWS - 1) {
+					continue;
+				}
+				const int ni = nz * SIDE + nx;
+				const float drop = bed[ni] - bed[index];
+				if (drop > max_step && softness > 0.05f) {
+					const float slump = MIN(0.0045f, (drop - max_step) * (0.28f + 0.24f * cell.wet) * softness);
+					bed[ni] -= slump;
+					bed[index] += slump * 0.45f;
+					mark(nx, nz);
+				}
+			}
 			// Compact most of the volume. Move a smaller fraction to each
 			// shoulder, never filling an existing deep track with loose spoil.
 			for (int side = -1; side <= 1; side += 2) {
@@ -439,7 +775,7 @@ void DriveOnMud3D::set_soil_preset(int p_mode) {
 	const float *bed = heights.ptr();
 	for (int i = 0; i < SIDE * ROWS; ++i) {
 		Cell &c = cells[i];
-		c.wet = ambient;
+		c.wet = c.open_water ? 1 : ambient;
 		c.water = p_mode == 1 ? storage(i) : 0.0f;
 		c.crust = p_mode == 2 && bed[i] < -0.001f ? 1.0f : 0.0f;
 		pixels[4 * i] = uint8_t(c.wet * 255 + 0.5f);
@@ -500,6 +836,9 @@ bool DriveOnMud3D::advance_weather(real_t p_seconds, bool p_rain, real_t p_sun) 
 		for (int z = sz; z < ez; ++z) {
 			for (int i = z * SIDE + sx; i < z * SIDE + ex; ++i) {
 				Cell &c = cells[i];
+				if (c.open_water) {
+					continue;
+				}
 				const float old_water = c.water;
 				const float old_crust = c.crust;
 				const float old_wet = c.wet;
@@ -539,7 +878,17 @@ bool DriveOnMud3D::advance_weather(real_t p_seconds, bool p_rain, real_t p_sun) 
 			weather_tiles &= ~bit;
 		}
 	}
-	return (flow && exchange(flow, dt)) || changed;
+	bool flowed = false;
+	if (flow) {
+		// Substep shallow-water exchange so rut water redistributes ~3.5x faster
+		// while remaining strictly volume-conserved and non-oscillating.
+		const int substeps = CLAMP(int(Math::ceil(dt / 0.14f)), 1, 4);
+		const float sub_dt = dt / float(substeps);
+		for (int s = 0; s < substeps; ++s) {
+			flowed |= exchange(flow, sub_dt);
+		}
+	}
+	return flowed || changed;
 }
 
 // Process each shared face once. In-place, bounded pair transfers cannot
@@ -548,12 +897,12 @@ bool DriveOnMud3D::exchange(uint64_t p_active, float p_step) {
 	Cell *cells = climate.ptrw();
 	const float *bed = heights.ptr();
 	uint8_t *pixels = moisture_map.ptrw();
-	const float rate = MIN(0.42f, 1.6f * p_step);
+	const float rate = MIN(0.45f, 2.8f * p_step);
 	uint64_t wake = 0;
 	auto face = [&](int a, int b, uint64_t owners) {
 		float &wa = cells[a].water;
 		float &wb = cells[b].water;
-		if (wa + wb <= 0) {
+		if (wa + wb <= 0 || cells[a].open_water || cells[b].open_water) {
 			return;
 		}
 		const float head = (base[a] + bed[a] + wa) - (base[b] + bed[b] + wb);

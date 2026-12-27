@@ -52,6 +52,9 @@ class DriveOnVehicle3D : public RigidBody3D {
 	real_t reduction = 13.5;
 	real_t front_share = 0.5;
 	real_t rpm = 850;
+	real_t water_level = -10000;
+	Vector3 water_flow;
+	real_t max_water_depth = 0;
 
 protected:
 	static void _bind_methods();
@@ -62,6 +65,8 @@ public:
 	void setup_wheel(int p_index, Vector3 p_mount, real_t p_radius, real_t p_inertia, real_t p_rest, real_t p_travel, real_t p_spring, real_t p_damping);
 	void set_tyre_pressure(int p_index, real_t p_psi);
 	void set_drivetrain(real_t p_peak_nm, real_t p_ratio, real_t p_front_share);
+	void set_water_body(real_t p_level, Vector3 p_flow_velocity);
+	real_t get_max_water_depth() const { return max_water_depth; }
 	void set_inputs(real_t p_throttle, real_t p_brake, real_t p_steer, real_t p_handbrake);
 	void reset_wheels();
 	Transform3D get_wheel_pose(int p_index) const;

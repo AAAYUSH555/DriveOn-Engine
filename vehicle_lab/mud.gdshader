@@ -85,45 +85,47 @@ void fragment() {
 	ALBEDO = loam * (0.42 + clod*0.50 + grit*0.44 + ridge*0.65) * (1.0-rut*0.46);
 	ROUGHNESS = clamp(0.94-0.48*wet + (clod-0.5)*0.18,0.25,1.0);
 	SPECULAR = 0.25 + 0.20*wet;
-	// Small exposed aggregates break up the edge of a thin water film.
-	float bank = 0.0006 + 0.010 * smoothstep(0.23,0.78,0.38*mottling+0.48*clod+0.14*grit);
-	float edge = bank+0.009*clod+0.002*grit;
-	float pool = smoothstep(edge*0.08,edge,water.y);
-	float rim = smoothstep(0.0001,0.003,water.y)*(1.0-smoothstep(0.004,0.027,water.y));
-	ALBEDO *= 1.0-0.30*rim;
-	ROUGHNESS *= 1.0-0.45*rim;
+	// Small exposed aggregates break up the edge of a thin water film softly.
+	float bank = 0.0012 + 0.013 * smoothstep(0.20,0.82,0.38*mottling+0.48*clod+0.14*grit);
+	float edge = bank+0.011*clod+0.003*grit;
+	float pool = smoothstep(edge*0.06,edge*1.35,water.y);
+	float rim = smoothstep(0.0001,0.004,water.y)*(1.0-smoothstep(0.005,0.036,water.y));
+	ALBEDO *= 1.0-0.36*rim;
+	ROUGHNESS *= 1.0-0.48*rim;
 	if (water.z>0.0) {
-		float clay = smoothstep(0.0,0.96,water.z) * smoothstep(0.0,0.017+0.011*clod,-soil.y) * (1.0-smoothstep(0.15,0.48,water.x));
-		float fissure = cracks(soil.xz*7.5+clod*0.26+grit*0.04);
+		float clay = smoothstep(0.0,0.92,water.z) * smoothstep(0.000,0.032+0.012*clod,-soil.y) * (1.0-smoothstep(0.15,0.48,water.x));
+		float crack_mask = smoothstep(0.002,0.034+0.014*mottling,-soil.y);
+		float fissure = cracks(soil.xz*7.5+clod*0.26+grit*0.04) * crack_mask;
 		vec3 dry = vec3(0.28,0.166,0.085)*(0.44+clod*0.3+grit*0.28);
-		ALBEDO = mix(ALBEDO,dry*(1.0-0.74*fissure),clay);
+		ALBEDO = mix(ALBEDO,dry*(1.0-0.70*fissure),clay);
 		ROUGHNESS = mix(ROUGHNESS,0.96,clay);
 	}
 	vec3 dirt = vec3(0.5+0.15*(clod-0.5),0.5+0.16*(grit-0.5),1.0);
 	NORMAL_MAP = mix(dirt,vec3(0.5,0.5,1.0),pool);
 	if (pool > 0.0) {
-		vec2 drift = vec2(0.031,-0.017)*TIME;
-		vec2 breeze = texture(detail,soil.xz*0.114+drift).rg-0.5;
-		vec2 slope = breeze*0.067+0.008*sin(soil.zx*vec2(18.1,26.3)+drift*72.0);
+		vec2 drift = vec2(0.034,-0.019)*TIME;
+		vec2 breeze = texture(detail,soil.xz*0.125+drift).rg-0.5;
+		vec2 slope = breeze*0.115+0.014*sin(soil.zx*vec2(19.3,27.1)+drift*84.0);
 		for (int i=0;i<8;i++) {
 			vec4 hit = impacts[i];
 			float age = seconds-hit.z;
-			if (hit.w>0.0 && age>=0.0 && age<0.66) {
+			if (hit.w>0.0 && age>=0.0 && age<1.05) {
 				vec2 delta = soil.xz-hit.xy;
 				float dist = length(delta);
-				float offset = (dist-age*hit.w)*104.0;
-				slope += delta/max(dist,0.001)*sin(offset)*exp(-0.16*offset*offset)*(1.0-age/0.66)*0.16;
+				float offset = (dist-age*hit.w)*58.0;
+				float ring_env = exp(-0.10*offset*offset)*(1.0-age/1.05);
+				slope += delta/max(dist,0.001)*sin(offset)*ring_env*0.38;
 			}
 		}
 		vec3 n = normalize(vec3(slope.x,1.0,slope.y));
 		vec3 eye = mat3(INV_VIEW_MATRIX)*VIEW;
 		vec3 reflected = reflect(-eye,n);
 		vec3 sky = daylight(vec3(reflected.x,abs(reflected.y),reflected.z));
-		float glint = 0.039+0.29*pow(1.0-clamp(dot(n,eye),0.0,1.0),3.0);
+		float glint = 0.030+0.21*pow(1.0-clamp(dot(n,eye),0.0,1.0),3.0);
 		EMISSION = sky * pool * glint * (1.0-0.32*rain);
 		NORMAL = normalize(mix(NORMAL,mat3(VIEW_MATRIX)*n,pool));
-		ALBEDO = mix(ALBEDO,vec3(0.017,0.024,0.024),pool);
-		ROUGHNESS = mix(ROUGHNESS,0.235+0.09*rain,pool);
-		SPECULAR = mix(SPECULAR,0.105,pool);
+		ALBEDO = mix(ALBEDO,vec3(0.024,0.028,0.024),pool);
+		ROUGHNESS = mix(ROUGHNESS,0.29+0.09*rain,pool);
+		SPECULAR = mix(SPECULAR,0.12,pool);
 	}
 }

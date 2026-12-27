@@ -13,6 +13,7 @@ if not defined DRIVEON_JOBS set "DRIVEON_JOBS=1"
 if not exist "%PY%" exit /b 2
 if not exist "%MINGW_PREFIX%\bin\clang++.exe" exit /b 3
 set "OPTIONS=platform=windows target=editor arch=x86_64 use_mingw=yes use_llvm=yes module_mono_enabled=yes d3d12=no accesskit=no winrt=no angle=no extra_suffix=driveon debug_symbols=no"
+if /i "%~1"=="dev" set "OPTIONS=%OPTIONS% scu_build=yes scu_limit=8 optimize=none"
 if /i "%~1"=="check" (
     "%PY%" -m SCons %OPTIONS% -n -j%DRIVEON_JOBS%
     if errorlevel 1 exit /b 1

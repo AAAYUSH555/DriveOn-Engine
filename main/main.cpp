@@ -144,6 +144,9 @@
 #endif
 
 #include "modules/modules_enabled.gen.h" // For mono.
+#ifdef MODULE_DRIVEON_VEHICLE_ENABLED
+#include "modules/driveon_vehicle/driveon_profile.h"
+#endif
 
 #if defined(MODULE_MONO_ENABLED) && defined(TOOLS_ENABLED)
 #include "modules/mono/editor/bindings_generator.h"
@@ -4978,6 +4981,9 @@ bool Main::iteration() {
 		Engine::get_singleton()->_physics_frames++;
 
 		uint64_t physics_begin = OS::get_singleton()->get_ticks_usec();
+#ifdef MODULE_DRIVEON_VEHICLE_ENABLED
+		DriveOnProfile::begin(Engine::get_singleton()->get_physics_frames());
+#endif
 
 		// Prepare the fixed timestep interpolated nodes BEFORE they are updated
 		// by the physics server, otherwise the current and previous transforms
@@ -5045,6 +5051,9 @@ bool Main::iteration() {
 
 		GodotProfileZoneGrouped(_profile_zone, "main loop iteration end");
 		OS::get_singleton()->get_main_loop()->iteration_end();
+#ifdef MODULE_DRIVEON_VEHICLE_ENABLED
+		DriveOnProfile::end(physics_begin);
+#endif
 
 		physics_process_ticks = MAX(physics_process_ticks, OS::get_singleton()->get_ticks_usec() - physics_begin); // keep the largest one for reference
 		physics_process_max = MAX(OS::get_singleton()->get_ticks_usec() - physics_begin, physics_process_max);
@@ -5217,6 +5226,9 @@ void Main::cleanup(bool p_force) {
 	Thread::make_main_thread();
 
 	GodotProfileZone("cleanup");
+#ifdef MODULE_DRIVEON_VEHICLE_ENABLED
+	DriveOnProfile::save();
+#endif
 	OS::get_singleton()->benchmark_begin_measure("Shutdown", "Main::Cleanup");
 	if (!p_force) {
 		ERR_FAIL_COND(!_start_success);

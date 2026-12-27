@@ -1,0 +1,363 @@
+#include "driveon_vehicle_3d.h"
+#include "driveon_profile.h"
+#include "driveon_mud_3d.h"
+
+#include "core/config/engine.h"
+#include "core/object/class_db.h"
+#include "scene/main/scene_tree.h"
+#include "scene/resources/3d/world_3d.h"
+#include "servers/physics_3d/physics_server_3d.h"
+
+void DriveOnVehicle3D::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("set_tyre_pressure", "index", "psi"), &DriveOnVehicle3D::set_tyre_pressure);
+	ClassDB::bind_method(D_METHOD("setup_wheel", "index", "mount", "radius", "inertia", "rest", "travel", "spring", "damping"), &DriveOnVehicle3D::setup_wheel);
+	ClassDB::bind_method(D_METHOD("set_drivetrain", "peak_nm", "ratio", "front_share"), &DriveOnVehicle3D::set_drivetrain);
+	ClassDB::bind_method(D_METHOD("set_inputs", "throttle", "brake", "steer", "handbrake"), &DriveOnVehicle3D::set_inputs);
+	ClassDB::bind_method(D_METHOD("reset_wheels"), &DriveOnVehicle3D::reset_wheels);
+	ClassDB::bind_method(D_METHOD("get_wheel_pose", "index"), &DriveOnVehicle3D::get_wheel_pose);
+	ClassDB::bind_method(D_METHOD("get_wheel_state", "index"), &DriveOnVehicle3D::get_wheel_state);
+	ClassDB::bind_method(D_METHOD("get_engine_rpm"), &DriveOnVehicle3D::get_engine_rpm);
+}
+
+DriveOnVehicle3D::DriveOnVehicle3D() {
+	set_mass(1800);
+	set_can_sleep(false);
+	for (int i = 0; i < 4; ++i) {
+		wheels[i].mount = Vector3(i % 2 ? 0.83 : -0.83, 0, i < 2 ? -1.39 : 1.39);
+	}
+}
+
+void DriveOnVehicle3D::setup_wheel(int p_index, Vector3 p_mount, real_t p_radius, real_t p_inertia, real_t p_rest, real_t p_travel, real_t p_spring, real_t p_damping) {
+	ERR_FAIL_INDEX(p_index, 4);
+	ERR_FAIL_COND(!p_mount.is_finite() || !Math::is_finite(p_radius + p_inertia + p_rest + p_travel + p_spring + p_damping));
+	ERR_FAIL_COND(p_radius < 0.05 || p_inertia < 0.05 || p_rest <= 0 || p_travel <= 0 || p_travel > p_rest || p_spring <= 0 || p_damping < 0);
+	Wheel &w = wheels[p_index];
+	w.mount = p_mount;
+	w.radius = p_radius;
+	w.inertia = p_inertia;
+	w.rest = p_rest;
+	w.travel = p_travel;
+	w.rate = p_spring;
+	w.damping = p_damping;
+	w.support = ObjectID();
+	w.length = w.rest;
+}
+
+void DriveOnVehicle3D::set_tyre_pressure(int p_index, real_t p_psi) {
+	ERR_FAIL_INDEX(p_index, 4);
+	ERR_FAIL_COND(!Math::is_finite(p_psi));
+	wheels[p_index].psi = CLAMP(p_psi, 10, 55);
+}
+
+void DriveOnVehicle3D::set_drivetrain(real_t p_peak_nm, real_t p_ratio, real_t p_front_share) {
+	ERR_FAIL_COND(!Math::is_finite(p_peak_nm + p_ratio + p_front_share));
+	peak_torque = MAX(p_peak_nm, 0);
+	reduction = CLAMP(p_ratio, -80, 80);
+	front_share = CLAMP(p_front_share, 0, 1);
+}
+
+void DriveOnVehicle3D::set_inputs(real_t p_throttle, real_t p_brake, real_t p_steer, real_t p_handbrake) {
+	ERR_FAIL_COND(!Math::is_finite(p_throttle + p_brake + p_steer + p_handbrake));
+	throttle = CLAMP(p_throttle, 0, 1);
+	brake = CLAMP(p_brake, 0, 1);
+	steering = CLAMP(p_steer, -1, 1);
+	handbrake = CLAMP(p_handbrake, 0, 1);
+}
+
+void DriveOnVehicle3D::reset_wheels() {
+	lod = 0;
+	rack = 0;
+	rpm = 850;
+	set_inputs(0, 0, 0, 0);
+	for (Wheel &w : wheels) {
+		w.support = ObjectID();
+		w.length = w.rest;
+		w.load = w.omega = w.torque = w.angle = w.slip = w.grip = w.steer = 0;
+		w.point = Vector3();
+		w.flex = w.patch_length = w.patch_width = 0;
+		w.normal = Vector3();
+		w.speed = w.wetness = w.immersion = 0;
+		w.forward = Vector3();
+		w.contact = false;
+	}
+}
+
+Transform3D DriveOnVehicle3D::get_wheel_pose(int p_index) const {
+	ERR_FAIL_INDEX_V(p_index, 4, Transform3D());
+	const Wheel &w = wheels[p_index];
+	return Transform3D(Basis(Vector3(0, 1, 0), w.steer) * Basis(Vector3(1, 0, 0), -w.angle), w.mount - Vector3(0, w.length, 0));
+}
+
+Dictionary DriveOnVehicle3D::get_wheel_state(int p_index) const {
+	ERR_FAIL_INDEX_V(p_index, 4, Dictionary());
+	const Wheel &w = wheels[p_index];
+	Dictionary d;
+	d["lod"] = lod;
+	d["pressure_psi"] = w.psi;
+	d["deflection_m"] = w.flex;
+	d["patch_length_m"] = w.patch_length;
+	d["patch_width_m"] = w.patch_width;
+	d["loaded_radius_m"] = w.radius - w.flex;
+	d["contact_normal"] = w.normal;
+	d["contact"] = w.contact;
+	d["contact_point"] = w.point;
+	d["compression_m"] = w.rest - w.length;
+	d["load_n"] = w.load;
+	d["speed_rad_s"] = w.omega;
+	d["slip_m_s"] = w.slip;
+	d["patch_speed"] = w.speed;
+	d["wheel_forward"] = w.forward;
+	d["soil_wet"] = w.wetness;
+	d["immersion"] = w.immersion;
+	d["coating"] = w.coating;
+	d["drive_nm"] = w.torque;
+	d["friction"] = w.grip;
+	return d;
+}
+
+static real_t approach(real_t p_from, real_t p_to, real_t p_limit) {
+	return p_from + CLAMP(p_to - p_from, -p_limit, p_limit);
+}
+
+void DriveOnVehicle3D::_body_state_changed(PhysicsDirectBodyState3D *p_state) {
+	RigidBody3D::_body_state_changed(p_state);
+	if (Engine::get_singleton()->is_editor_hint() || is_freeze_enabled() || !is_inside_tree()) {
+		return;
+	}
+	DriveOnProfile::Timer timer(DriveOnProfile::TYRES);
+	const real_t dt = p_state->get_step();
+	PhysicsDirectSpaceState3D *space = p_state->get_space_state();
+	if (!space || dt <= 0) {
+		return;
+	}
+
+	const Transform3D frame = p_state->get_transform();
+	// Opt in per scene. Keep the focus vehicle and unconfigured worlds at full fidelity.
+	Node3D *focus = Object::cast_to<Node3D>(get_tree()->get_first_node_in_group(SNAME("driveon_player")));
+	if (focus && focus != this && focus->get_world_3d() == get_world_3d()) {
+		const real_t d2 = frame.origin.distance_squared_to(focus->get_global_position());
+		const int outer = lod == 2 ? 110 : 120;
+		const int inner = lod == 0 ? 45 : 40;
+		lod = d2 > outer * outer ? 2 : (d2 > inner * inner ? 1 : 0);
+	} else {
+		lod = 0;
+	}
+	if (DriveOnProfile::active) {
+		DriveOnProfile::active->tiers[lod]++;
+	}
+	const Vector3 up = frame.basis.get_column(1);
+	const Vector3 com = frame.origin + p_state->get_center_of_mass();
+	const Vector3 linear = p_state->get_linear_velocity();
+	const Vector3 angular = p_state->get_angular_velocity();
+	const real_t inv_mass = p_state->get_inverse_mass();
+	const Basis inv_inertia = p_state->get_inverse_inertia_tensor();
+	PhysicsDirectSpaceState3D::RayParameters ray;
+	ray.exclude.insert(get_rid());
+	ray.collision_mask = get_collision_mask();
+
+	// Signed overall gear ratio, with an idle clutch and soft rev limiter.
+	const real_t front_speed = (wheels[0].omega + wheels[1].omega) * 0.5;
+	const real_t rear_speed = (wheels[2].omega + wheels[3].omega) * 0.5;
+	const real_t shaft_speed = (front_speed * front_share + rear_speed * (1 - front_share)) * reduction;
+	rpm = MAX(850, Math::abs(shaft_speed) * 60 / Math::TAU);
+	const real_t curve = CLAMP(0.7 + (rpm - 850) / 7200, 0, 1) * CLAMP((5600 - rpm) / 1050, 0, 1);
+	const real_t drive = peak_torque * curve * throttle * reduction * 0.88;
+	rack = approach(rack, steering * 0.56, 1.6 * dt);
+	const real_t wheelbase = Math::abs(wheels[2].mount.z - wheels[0].mount.z);
+	const real_t turn = Math::tan(rack);
+	for (int i = 0; i < 4; ++i) {
+		Wheel &w = wheels[i];
+		const real_t share = i < 2 ? front_share : 1 - front_share;
+		w.steer = (i < 2 && wheelbase > 0.1) ? Math::atan(turn / MAX(0.4, 1 + w.mount.x * turn / wheelbase)) : 0;
+		w.torque = drive * share * 0.5;
+		// Each open axle receives equal wheel torques. Brake impulses may stop
+		// the wheel but must never reverse it, even in mid-air.
+		w.omega += w.torque * dt / w.inertia;
+		w.omega *= 1 / (1 + dt * 0.08);
+		const real_t brake_nm = brake * (i < 2 ? 2900 : 2150) + (i >= 2 ? handbrake * 3100 : 0);
+		const real_t brake_step = brake_nm * dt / w.inertia;
+		const real_t reserve = MAX(0, brake_step - Math::abs(w.omega));
+		w.omega = approach(w.omega, 0, brake_step);
+		const Vector3 mount = frame.xform(w.mount);
+		const Vector3 heading = (-frame.basis.get_column(2)).rotated(up, w.steer);
+		// Three chords approximate the rolling envelope over stair edges and rocks.
+		// After losing support, let the unloaded spring extend against the
+		// damper instead of teleporting the hub straight to full droop.
+		const real_t rebound = w.damping > 0 ? Math::exp(-dt * w.rate / w.damping) : 0;
+		real_t length = w.rest - (w.rest - w.length) * rebound;
+		w.speed = w.wetness = w.immersion = 0;
+		w.forward = Vector3();
+		w.contact = false;
+		w.load = w.slip = w.grip = 0;
+		w.point = Vector3();
+		w.flex = w.patch_length = w.patch_width = 0;
+		w.normal = Vector3();
+		PhysicsDirectSpaceState3D::RayResult hit;
+		// Distant vehicles still integrate every tick. Stagger static ground
+		// queries across wheels and intersect the current suspension with the
+		// last support plane for at most three ticks. Never cache a miss.
+		const uint64_t tick = Engine::get_singleton()->get_physics_frames();
+		if (lod == 2 && w.support.is_valid() && tick - w.sample_tick < 4 && (tick & 3) != uint64_t(i) &&
+				w.sample_mount.distance_squared_to(mount) < 0.36 && w.plane_up.dot(up) > 0.7) {
+			StaticBody3D *body = Object::cast_to<StaticBody3D>(ObjectDB::get_instance(w.support));
+			if (body && body->is_inside_tree() && body->get_global_transform() == w.support_pose &&
+					(body->get_collision_layer() & ray.collision_mask) && body->get_world_3d() == get_world_3d()) {
+				const real_t distance = (mount - w.plane_point).dot(w.plane_up) / w.plane_up.dot(up);
+				if (distance >= 0 && distance <= length + w.radius) {
+					hit.position = mount - up * distance;
+					hit.normal = w.plane_up;
+					hit.collider = body;
+					length = distance - w.radius;
+					w.contact = true;
+				}
+			}
+		}
+		if (!w.contact) {
+			w.support = ObjectID();
+		}
+		// Centre, rolling chords, then both shoulders. Recess shoulder
+		// support slightly so a level road retains the centre contact.
+		const Vector3 axle = heading.cross(up);
+		const int extent = lod == 0 ? 2 : 0;
+		const int first_ray = w.contact ? extent + 1 : 0;
+		for (int j = first_ray; j <= extent * 2; ++j) {
+			const real_t side = (j & 1) ? -1 : 1;
+			const bool shoulder = j > 2;
+			const real_t chord = w.radius * (j == 0 ? 1.0 : (shoulder ? 0.99 : 0.80));
+			ray.from = mount;
+			if (j != 0) {
+				ray.from += (shoulder ? axle * 0.275 : heading * 0.60) * (side * w.radius);
+			}
+			// A soil update groups several tyre steps. Cast to full droop
+			// so we can distinguish that settling surface from a cliff.
+			ray.to = ray.from - up * (w.rest + chord);
+			PhysicsDirectSpaceState3D::RayResult result;
+			if (DriveOnProfile::active) {
+				DriveOnProfile::active->rays++;
+			}
+			if (!space->intersect_ray(ray, result) || up.dot(result.normal) < 0.28) {
+				continue;
+			}
+			const real_t candidate = (ray.from - result.position).dot(up) - chord;
+			real_t reach = length;
+			if (!w.contact && Object::cast_to<DriveOnMud3D>(result.collider)) {
+				// Use the spring's free extension over one collision batch.
+				// Require an actual contact within travel; never bridge a gap.
+				const real_t decay = w.damping > 0 ? Math::exp(-MAX(dt, real_t(1.0 / 30.0)) * w.rate / w.damping) : 0;
+				reach = w.rest - (w.rest - w.length) * decay;
+			}
+			if (candidate <= reach) {
+				if (lod == 2) {
+					StaticBody3D *body = Object::cast_to<StaticBody3D>(result.collider);
+					if (body && body->get_constant_linear_velocity().is_zero_approx() && body->get_constant_angular_velocity().is_zero_approx()) {
+						w.support = body->get_instance_id();
+						w.sample_tick = tick;
+						w.plane_point = result.position;
+						w.plane_up = result.normal;
+						w.sample_mount = mount;
+						w.support_pose = body->get_global_transform();
+					}
+				}
+				hit = result;
+				length = candidate;
+				w.contact = true;
+			}
+		}
+		w.length = CLAMP(length, w.rest - w.travel, w.rest);
+		if (w.contact) {
+			w.point = hit.position;
+			const Vector3 lever = hit.position - com;
+			Vector3 velocity = linear + angular.cross(lever);
+			PhysicsBody3D *ground = Object::cast_to<PhysicsBody3D>(hit.collider);
+			if (ground) {
+				velocity -= ground->get_linear_velocity() + ground->get_angular_velocity().cross(hit.position - ground->get_global_position());
+			}
+			const Vector3 normal = hit.normal;
+			// Radial carcass in series with the suspension. Solve the two
+			// springs together instead of lowering the displayed hub after the fact.
+			DriveOnMud3D *mud = Object::cast_to<DriveOnMud3D>(ground);
+			w.normal = normal;
+			const real_t alignment = MAX(0.5, normal.dot(up));
+			const real_t closure = MAX(0, w.rest - length);
+			const real_t stiffness = (54000 + 5100 * w.psi) * (w.radius / 0.4) * (mud ? 1.12 : 1.0);
+			const real_t damper = w.damping * velocity.dot(normal) / alignment;
+			const real_t spring_load = (w.rate * closure - damper) / (1 + w.rate / (stiffness * alignment));
+			const real_t max_flex = MIN(w.radius * 0.17, closure * alignment);
+			w.flex = CLAMP(spring_load / stiffness, 0, max_flex);
+			const real_t compression = closure - w.flex / alignment;
+			w.length = w.rest - MIN(compression, w.travel);
+			const real_t bottom = MAX(0, compression - w.travel);
+			w.load = CLAMP(w.rate * (compression + 3 * bottom) - damper, 0, 5 * w.travel * w.rate);
+			const real_t rolling_radius = w.radius - w.flex;
+			if (w.load > 0) {
+				w.patch_length = 2 * Math::sqrt(MAX(0, w.flex * (2 * w.radius - w.flex)));
+				w.patch_width = 0.64 * w.radius + 0.55 * w.flex;
+			}
+			const real_t normal_j = w.load * dt;
+			const Vector3 lateral = heading.cross(normal).normalized();
+			const Vector3 forward = normal.cross(lateral);
+			const real_t speed = velocity.dot(forward);
+			const real_t side_speed = velocity.dot(lateral);
+			w.speed = speed;
+			w.forward = forward;
+			w.slip = w.omega * rolling_radius - speed;
+			// A braked wheel can hold at zero until the road impulse exceeds
+			// its remaining caliper capacity. Free wheels gain angular momentum.
+			const Vector3 long_arm = lever.cross(forward);
+			const Vector3 lat_arm = lever.cross(lateral);
+			const real_t long_inv = inv_mass + long_arm.dot(inv_inertia.xform(long_arm));
+			const real_t lat_inv = inv_mass + lat_arm.dot(inv_inertia.xform(lat_arm));
+			const real_t rotor_inv = rolling_radius * rolling_radius / w.inertia;
+			const real_t hold_j = reserve * w.inertia / rolling_radius;
+			// A locked tyre reacts to the upcoming gravity step as well as
+			// existing slip. Still limited by brake torque and available grip.
+			const bool holding = reserve > 0 && Math::abs(speed) < 0.25;
+			const Vector3 gravity_step = holding ? p_state->get_total_gravity() * dt : Vector3();
+			const real_t target_slip = w.slip - gravity_step.dot(forward);
+			const real_t lock_j = target_slip / MAX(4 * inv_mass, long_inv);
+			real_t traction = CLAMP(lock_j, -hold_j, hold_j);
+			traction += (target_slip - traction * MAX(4 * inv_mass, long_inv)) / (long_inv + rotor_inv);
+			const real_t corner = -(side_speed + gravity_step.dot(lateral)) * (holding && Math::abs(side_speed) < 0.25 ? 1 : MIN(1, dt * 32)) / MAX(4 * inv_mass, lat_inv);
+			w.grip = 1;
+			real_t sink_drag = 0;
+			if (mud) {
+				const Vector2 response = mud->press_tyre(hit.position, forward, w.patch_width, w.patch_length, w.load, speed, w.slip, side_speed, lod == 0 ? dt : 0, w.radius);
+				w.grip = response.x;
+				const Vector3 surface = mud->soil_at(hit.position);
+				w.wetness = surface.x;
+				w.immersion = surface.y;
+				if (w.load > 10 && w.wetness > 0.40 && Math::abs(w.slip) > 0.8) {
+					const real_t cut = MIN(1, mud->get_rut_depth(hit.position) / 0.08);
+					const real_t pickup = (w.wetness - 0.40) * MIN(15, Math::abs(w.slip) - 0.8) * (0.80 + 0.24 * cut);
+					w.coating += (1 - w.coating) * MIN(1, pickup * dt);
+				}
+				// Passive ploughing drag opposes the chassis, never the rotor.
+				// Bound it by the impulse that would arrest the contact patch.
+				const real_t drag = response.y * normal_j;
+				sink_drag = CLAMP(speed / MAX(4 * inv_mass, long_inv), -drag, drag);
+			} else if (hit.collider && hit.collider->has_meta(SNAME("tyre_grip"))) {
+				w.grip = CLAMP(real_t(hit.collider->get_meta(SNAME("tyre_grip"))), 0.02, 2.0);
+			}
+			if (!mud && hit.collider && hit.collider->has_meta(SNAME("ford_level"))) {
+				w.immersion = MAX(0, real_t(hit.collider->get_meta(SNAME("ford_level"))) - hit.position.y);
+			}
+			// Washing scales with the distance the tread moves under water.
+			if (w.load > 10 && w.immersion > 0 && w.coating > 0) {
+				const real_t fraction = MIN(1, w.immersion / (2 * rolling_radius));
+				w.coating *= Math::exp(-dt * fraction * Math::abs(w.omega) * 0.48);
+			}
+			// Combined longitudinal and lateral demand shares one friction circle.
+			const real_t demand = Math::sqrt(traction * traction + corner * corner);
+			const real_t scale = demand > 0 ? MIN(1, w.grip * normal_j / demand) : 1;
+			traction *= scale;
+			const Vector3 impulse = normal * normal_j + forward * (traction - sink_drag) + lateral * (corner * scale);
+			w.omega = approach(w.omega - traction * rolling_radius / w.inertia, 0, reserve);
+			p_state->apply_impulse(impulse, hit.position - frame.origin);
+			RigidBody3D *other = Object::cast_to<RigidBody3D>(ground);
+			if (other && !other->is_freeze_enabled()) {
+				other->apply_impulse(-impulse, hit.position - other->get_global_position());
+			}
+		}
+		w.angle = Math::fposmod(w.angle + dt * w.omega, real_t(Math::TAU));
+	}
+}

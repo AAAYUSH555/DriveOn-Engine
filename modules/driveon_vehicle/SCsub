@@ -1,0 +1,4 @@
+Import("env")
+Import("env_modules")
+vehicle = env_modules.Clone()
+vehicle.add_source_files(env.modules_sources, "*.cpp")

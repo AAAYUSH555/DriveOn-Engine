@@ -1,0 +1,70 @@
+#pragma once
+
+#include "scene/3d/physics/rigid_body_3d.h"
+
+// Four independent wheel stations in FL, FR, RL, RR order. Local -Z is forward.
+class DriveOnVehicle3D : public RigidBody3D {
+	GDCLASS(DriveOnVehicle3D, RigidBody3D);
+
+	struct Wheel {
+		Vector3 mount;
+		Vector3 point;
+		real_t radius = 0.4;
+		real_t psi = 34;
+		real_t flex = 0;
+		real_t patch_length = 0;
+		real_t patch_width = 0;
+		Vector3 normal;
+		real_t inertia = 2.4;
+		real_t rest = 0.46;
+		real_t length = 0.46;
+		real_t travel = 0.32;
+		real_t rate = 36000;
+		real_t damping = 4200;
+		real_t omega = 0;
+		real_t angle = 0;
+		real_t steer = 0;
+		real_t load = 0;
+		real_t slip = 0;
+		real_t speed = 0;
+		real_t wetness = 0;
+		real_t immersion = 0;
+		real_t coating = 0;
+		Vector3 forward;
+		real_t grip = 0;
+		real_t torque = 0;
+		ObjectID support;
+		Transform3D support_pose;
+		Vector3 plane_point;
+		Vector3 plane_up;
+		Vector3 sample_mount;
+		uint64_t sample_tick = 0;
+		bool contact = false;
+	} wheels[4];
+
+	int lod = 0;
+	real_t throttle = 0;
+	real_t brake = 0;
+	real_t steering = 0;
+	real_t handbrake = 0;
+	real_t rack = 0;
+	real_t peak_torque = 360;
+	real_t reduction = 13.5;
+	real_t front_share = 0.5;
+	real_t rpm = 850;
+
+protected:
+	static void _bind_methods();
+	void _body_state_changed(PhysicsDirectBodyState3D *p_state) override;
+
+public:
+	DriveOnVehicle3D();
+	void setup_wheel(int p_index, Vector3 p_mount, real_t p_radius, real_t p_inertia, real_t p_rest, real_t p_travel, real_t p_spring, real_t p_damping);
+	void set_tyre_pressure(int p_index, real_t p_psi);
+	void set_drivetrain(real_t p_peak_nm, real_t p_ratio, real_t p_front_share);
+	void set_inputs(real_t p_throttle, real_t p_brake, real_t p_steer, real_t p_handbrake);
+	void reset_wheels();
+	Transform3D get_wheel_pose(int p_index) const;
+	Dictionary get_wheel_state(int p_index) const;
+	real_t get_engine_rpm() const { return rpm; }
+};

@@ -29,6 +29,10 @@
 /**************************************************************************/
 
 #include "jolt_physics_server_3d.h"
+#include "modules/modules_enabled.gen.h"
+#ifdef MODULE_DRIVEON_VEHICLE_ENABLED
+#include "modules/driveon_vehicle/driveon_profile.h"
+#endif
 
 #include "joints/jolt_cone_twist_joint_3d.h"
 #include "joints/jolt_generic_6dof_joint_3d.h"
@@ -1621,6 +1625,9 @@ void JoltPhysicsServer3D::finish() {
 }
 
 void JoltPhysicsServer3D::step(real_t p_step) {
+#ifdef MODULE_DRIVEON_VEHICLE_ENABLED
+	DriveOnProfile::Timer timer(DriveOnProfile::JOLT);
+#endif
 	if (!active) {
 		return;
 	}

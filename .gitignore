@@ -399,3 +399,4 @@ $RECYCLE.BIN/
 
 # Local DriveOn compiler, SDK caches and build logs
 /.driveon/
+!/modules/mono/NuGet.Config

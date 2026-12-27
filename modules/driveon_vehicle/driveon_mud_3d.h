@@ -21,11 +21,23 @@ class DriveOnMud3D : public StaticBody3D {
 	Callable sampler;
 	// Native C++ LUT sampler (zero GDScript callbacks during chunk shifts).
 	bool lut_valid = false;
-	PackedFloat32Array lut_heights;
-	PackedByteArray lut_materials;
-	Vector2i lut_size;
-	Vector2 lut_world_size;
-	Vector2 sample_lut(real_t p_x, real_t p_z) const;
+	// Inputs are immutable until the outstanding job is joined. The worker
+	// owns only the next ring of base samples, never live soil or Jolt nodes.
+	struct TerrainRing {
+		PackedFloat32Array lut_heights;
+		PackedByteArray lut_materials;
+		Vector2i lut_size;
+		Vector2 lut_world_size;
+		Vector2i center;
+		int width = 0;
+		int rows = 0;
+		Vector<Vector2> samples;
+		Vector2 sample_lut(real_t p_x, real_t p_z) const;
+		static void prepare(void *p_data);
+	} ring;
+	int64_t ring_job = -1;
+	void join_ring();
+	void queue_ring();
 
 	// Sparse persistent archive of modified 3 m chunks (untouched chunks cost 0 bytes).
 	struct SavedChunk {
@@ -92,6 +104,7 @@ protected:
 
 public:
 	DriveOnMud3D();
+	~DriveOnMud3D() override;
 	void configure_ground(Callable p_sampler, Vector2i p_chunks, real_t p_water_level);
 	void configure_ground_lut(const PackedFloat32Array &p_heights, const PackedByteArray &p_materials, Vector2i p_lut_size, Vector2 p_world_size, Vector2i p_chunks, real_t p_water_level);
 	bool stream_ground(Vector3 p_focus);

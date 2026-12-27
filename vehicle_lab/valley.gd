@@ -222,7 +222,7 @@ func _follow_vehicle() -> void:
 	var center := mud.get_window_center()
 	var dx := absf(focus.x-center.x)
 	var dz := absf(focus.z-center.z)
-	if maxf(dx,dz)<1.65: return
+	# Poll even while stopped so a late prefetch after a teleport can be replaced.
 	if maxf(dx,dz)<3.0 and minf(dx,dz)>1.65:
 		if dx>dz:
 			focus.z = center.z

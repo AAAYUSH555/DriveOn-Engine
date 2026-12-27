@@ -4,6 +4,7 @@
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/object/class_db.h"
+#include "core/object/worker_thread_pool.h"
 
 void DriveOnMud3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("configure_ground", "sampler", "chunks", "water_level"), &DriveOnMud3D::configure_ground);
@@ -79,12 +80,14 @@ DriveOnMud3D::DriveOnMud3D() {
 void DriveOnMud3D::configure_ground(Callable p_sampler, Vector2i p_chunks, real_t p_water_level) {
 	ERR_FAIL_COND(p_chunks.x < 1 || p_chunks.y < 1 || int64_t(p_chunks.x) * p_chunks.y > MAX_CHUNKS);
 	ERR_FAIL_COND(!Math::is_finite(p_water_level));
+	join_ring();
 	for (int t = 0; t < TILES; ++t) {
 		remove_shape_owner(owners[t]);
 		tiles[t].unref();
 	}
 	sampler = p_sampler;
 	lut_valid = false;
+	ring = TerrainRing();
 	archive.clear();
 	modified_tiles = 0;
 	pool_level = p_water_level;
@@ -106,15 +109,16 @@ void DriveOnMud3D::configure_ground_lut(const PackedFloat32Array &p_heights, con
 	ERR_FAIL_COND(!p_world_size.is_finite() || p_world_size.x <= 1 || p_world_size.y <= 1);
 	ERR_FAIL_COND(p_chunks.x < 1 || p_chunks.y < 1 || int64_t(p_chunks.x) * p_chunks.y > MAX_CHUNKS);
 	ERR_FAIL_COND(!Math::is_finite(p_water_level));
+	join_ring();
 	for (int t = 0; t < TILES; ++t) {
 		remove_shape_owner(owners[t]);
 		tiles[t].unref();
 	}
 	sampler = Callable();
-	lut_heights = p_heights;
-	lut_materials = p_materials;
-	lut_size = p_lut_size;
-	lut_world_size = p_world_size;
+	ring.lut_heights = p_heights;
+	ring.lut_materials = p_materials;
+	ring.lut_size = p_lut_size;
+	ring.lut_world_size = p_world_size;
 	lut_valid = true;
 	archive.clear();
 	modified_tiles = 0;
@@ -131,7 +135,52 @@ void DriveOnMud3D::configure_ground_lut(const PackedFloat32Array &p_heights, con
 	shift(Vector2i(), true);
 }
 
-Vector2 DriveOnMud3D::sample_lut(real_t p_x, real_t p_z) const {
+DriveOnMud3D::~DriveOnMud3D() {
+	join_ring();
+}
+
+void DriveOnMud3D::join_ring() {
+	if (ring_job >= 0) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(ring_job);
+		ring_job = -1;
+	}
+}
+
+void DriveOnMud3D::queue_ring() {
+	if (!lut_valid || !is_inside_tree()) {
+		return;
+	}
+	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+	if (ring_job >= 0) {
+		if (ring.center == origin || !pool->is_task_completed(ring_job)) {
+			return;
+		}
+		join_ring();
+	}
+	ring.center = origin;
+	ring.width = SIDE;
+	ring.rows = ROWS;
+	ring_job = pool->add_native_task(TerrainRing::prepare, &ring, false, "DriveOn ground perimeter");
+}
+
+void DriveOnMud3D::TerrainRing::prepare(void *p_data) {
+	TerrainRing &out = *static_cast<TerrainRing *>(p_data);
+	const int stride = out.width + 2 * SPAN;
+	out.samples.resize(stride * (out.rows + 2 * SPAN));
+	Vector2 *dst = out.samples.ptrw();
+	for (int z = -SPAN; z < out.rows + SPAN; ++z) {
+		const real_t pz = (z + out.center.y * SPAN - (out.rows - 1) * 0.5) / GRID;
+		for (int x = -SPAN; x < out.width + SPAN; ++x) {
+			if (x == 0 && z >= 0 && z < out.rows) {
+				x = out.width;
+			}
+			const real_t px = (x + out.center.x * SPAN - (out.width - 1) * 0.5) / GRID;
+			dst[(z + SPAN) * stride + x + SPAN] = out.sample_lut(px, pz);
+		}
+	}
+}
+
+Vector2 DriveOnMud3D::TerrainRing::sample_lut(real_t p_x, real_t p_z) const {
 	const real_t u = (p_x + lut_world_size.x * 0.5) / lut_world_size.x * (lut_size.x - 1);
 	const real_t v = (p_z + lut_world_size.y * 0.5) / lut_world_size.y * (lut_size.y - 1);
 	if (u < 0 || v < 0 || u >= lut_size.x - 1 || v >= lut_size.y - 1) {
@@ -354,9 +403,11 @@ bool DriveOnMud3D::stream_ground(Vector3 p_focus) {
 	const Vector2i target(Math::abs(offset.x) > 1.65 ? int(Math::round(local.x / 3)) : origin.x,
 			Math::abs(offset.z) > 1.65 ? int(Math::round(local.z / 3)) : origin.y);
 	if (target == origin) {
+		queue_ring();
 		return false;
 	}
 	shift(target, false);
+	queue_ring();
 	return true;
 }
 
@@ -365,6 +416,15 @@ bool DriveOnMud3D::stream_ground(Vector3 p_focus) {
 // modified chunks in memory (with optional save_tracks/load_tracks disk persistence).
 void DriveOnMud3D::shift(Vector2i p_origin, bool p_first) {
 	const Vector2i delta = p_origin - origin;
+	const Vector2 *prepared = nullptr;
+	// A sudden teleport or a late worker takes the synchronous path. Do not
+	// wait for a pending task on a physics tick or use a stale perimeter.
+	if (!p_first && ring_job >= 0 && ring.center == origin &&
+			Math::abs(delta.x) <= 1 && Math::abs(delta.y) <= 1 &&
+			WorkerThreadPool::get_singleton()->is_task_completed(ring_job)) {
+		join_ring();
+		prepared = ring.samples.ptr();
+	}
 	if (!p_first) {
 		// Archive any outgoing tile that actually has modified ruts/compaction/crust.
 		for (int t = 0; t < TILES; ++t) {
@@ -379,6 +439,8 @@ void DriveOnMud3D::shift(Vector2i p_origin, bool p_first) {
 	const int count = SIDE * ROWS;
 	Vector<float> old_base, old_bed, old_pack;
 	Vector<Cell> old_cells;
+	Vector<uint8_t> old_pixels = moisture_map;
+	moisture_map.clear();
 	old_base = base; base.clear();
 	old_bed = heights; heights.clear();
 	old_pack = packing; packing.clear();
@@ -402,14 +464,21 @@ void DriveOnMud3D::shift(Vector2i p_origin, bool p_first) {
 			Cell &c = cells[i];
 			if (!p_first && ox >= 0 && ox < SIDE && oz >= 0 && oz < ROWS) {
 				const int from = oz * SIDE + ox;
-				ground[i] = old_base[from];
-				bed[i] = old_bed[from];
-				pack[i] = old_pack[from];
-				c = old_cells[from];
+				// Copy the retained scanline in bulk, including packed hydrology.
+				const int n = MIN(SIDE - ox, SIDE - x);
+				memcpy(ground + i, old_base.ptr() + from, n * sizeof(float));
+				memcpy(bed + i, old_bed.ptr() + from, n * sizeof(float));
+				memcpy(pack + i, old_pack.ptr() + from, n * sizeof(float));
+				memcpy(cells + i, old_cells.ptr() + from, n * sizeof(Cell));
+				memcpy(pixels + 4 * i, old_pixels.ptr() + 4 * from, n * 4);
+				x += n - 1;
+				continue;
 			} else {
 				Vector2 sample;
-				if (lut_valid) {
-					sample = sample_lut((x + origin.x * SPAN - (SIDE - 1) * 0.5) / GRID,
+				if (prepared) {
+					sample = prepared[(oz + SPAN) * (SIDE + 2 * SPAN) + ox + SPAN];
+				} else if (lut_valid) {
+					sample = ring.sample_lut((x + origin.x * SPAN - (SIDE - 1) * 0.5) / GRID,
 							(z + origin.y * SPAN - (ROWS - 1) * 0.5) / GRID);
 					++sampled;
 				} else if (procedural) {
@@ -546,6 +615,9 @@ void DriveOnMud3D::reset_soil() {
 }
 
 void DriveOnMud3D::_notification(int p_what) {
+	if (p_what == NOTIFICATION_EXIT_TREE) {
+		join_ring();
+	}
 	if (p_what == NOTIFICATION_INTERNAL_PHYSICS_PROCESS && dirty) {
 		elapsed += get_physics_process_delta_time();
 		if (elapsed >= 1.0 / 30.0 - 0.000001) {

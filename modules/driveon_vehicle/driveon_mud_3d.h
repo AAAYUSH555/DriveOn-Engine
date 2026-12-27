@@ -49,6 +49,9 @@ class DriveOnMud3D : public StaticBody3D {
 	};
 	HashMap<uint64_t, SavedChunk> archive;
 	uint64_t modified_tiles = 0;
+	uint64_t erosion_tiles = 0;
+	float rain_seconds = 0;
+	bool erode_tracks(float p_seconds);
 	static uint64_t chunk_key(int p_cx, int p_cz) {
 		return (uint64_t(uint32_t(p_cx)) << 32) | uint32_t(p_cz);
 	}
@@ -62,13 +65,13 @@ class DriveOnMud3D : public StaticBody3D {
 	int refreshed = 0;
 	int restored = 0;
 	struct Profile {
-		float grip, wet_loss, drag, dry_sink, wet_sink, yield_rate;
+		float grip, wet_loss, drag, dry_sink, wet_sink, yield_rate, wash_rate;
 	};
 	Profile profiles[4] = {
-		{0.61f, 0.23f, 0.034f, 0.064f, 0.20f, 1.0f},
-		{0.43f, -0.08f, 0.062f, 0.155f, 0.10f, 1.24f},
-		{0.33f, 0.10f, 0.047f, 0.19f, 0.23f, 1.55f},
-		{0.79f, 0.19f, 0.023f, 0.017f, 0.076f, 0.68f},
+		{0.61f, 0.23f, 0.034f, 0.064f, 0.20f, 1.0f, 0.036f},
+		{0.43f, -0.08f, 0.062f, 0.155f, 0.10f, 1.24f, 0.064f},
+		{0.33f, 0.10f, 0.047f, 0.19f, 0.23f, 1.55f, 0.018f},
+		{0.79f, 0.19f, 0.023f, 0.017f, 0.076f, 0.68f, 0.012f},
 	};
 	Vector3 center() const { return Vector3(origin.x * 3, 0, origin.y * 3); }
 	void shift(Vector2i p_origin, bool p_first);

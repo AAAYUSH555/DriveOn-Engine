@@ -47,6 +47,7 @@ Dictionary DriveOnMud3D::get_materials() const {
 		d["dry_sink"] = s.dry_sink;
 		d["wet_sink"] = s.wet_sink;
 		d["yield_rate"] = s.yield_rate;
+		d["wash_rate"] = s.wash_rate;
 		out[names[k]] = d;
 	}
 	return out;
@@ -70,6 +71,7 @@ void DriveOnMud3D::set_materials(const Dictionary &p_profiles) {
 		s.dry_sink = read("dry_sink", s.dry_sink, 0, 0.4f);
 		s.wet_sink = read("wet_sink", s.wet_sink, 0, 0.4f);
 		s.yield_rate = read("yield_rate", s.yield_rate, 0, 4);
+		s.wash_rate = read("wash_rate", s.wash_rate, 0, 0.2f);
 	}
 }
 
@@ -89,7 +91,9 @@ void DriveOnMud3D::configure_ground(Callable p_sampler, Vector2i p_chunks, real_
 	lut_valid = false;
 	ring = TerrainRing();
 	archive.clear();
+	rain_seconds = 0;
 	modified_tiles = 0;
+	erosion_tiles = 0;
 	pool_level = p_water_level;
 	ambient = 0.58f;
 	fill_pool = true;
@@ -121,7 +125,9 @@ void DriveOnMud3D::configure_ground_lut(const PackedFloat32Array &p_heights, con
 	ring.lut_world_size = p_world_size;
 	lut_valid = true;
 	archive.clear();
+	rain_seconds = 0;
 	modified_tiles = 0;
+	erosion_tiles = 0;
 	pool_level = p_water_level;
 	ambient = 0.58f;
 	fill_pool = true;
@@ -201,7 +207,9 @@ Vector2 DriveOnMud3D::TerrainRing::sample_lut(real_t p_x, real_t p_z) const {
 
 void DriveOnMud3D::clear_archive() {
 	archive.clear();
+	rain_seconds = 0;
 	modified_tiles = 0;
+	erosion_tiles = 0;
 }
 
 void DriveOnMud3D::save_tile_to_archive(int p_tx, int p_tz) {
@@ -217,7 +225,9 @@ void DriveOnMud3D::save_tile_to_archive(int p_tx, int p_tz) {
 	for (int z = 0; z < SPAN && !any_change; ++z) {
 		for (int x = 0; x < SPAN; ++x) {
 			const int i = (sz + z) * SIDE + (sx + x);
-			if (Math::abs(bed[i]) > 0.0005f || Math::abs(pack[i]) > 0.001f || cells[i].crust > 0.004f) {
+			// Runoff may leave a sub-millimetre deposit in a neighbouring tile.
+			// Keep even those small transfers when unloading modified terrain.
+			if (bed[i] != 0.0f || Math::abs(pack[i]) > 0.001f || cells[i].crust > 0.004f) {
 				any_change = true;
 				break;
 			}
@@ -507,6 +517,7 @@ void DriveOnMud3D::shift(Vector2i p_origin, bool p_first) {
 	uint64_t shared_edges = 0;
 	const uint64_t prev_mod = modified_tiles;
 	modified_tiles = 0;
+	erosion_tiles = 0;
 	// Restore saved chunks for newly entered tiles & carry modified flags for overlapping tiles.
 	for (int t = 0; t < TILES; ++t) {
 		const int tx = t % NX;
@@ -541,6 +552,7 @@ void DriveOnMud3D::shift(Vector2i p_origin, bool p_first) {
 	}
 	const uint64_t pending = dirty;
 	dirty = shared_edges;
+	erosion_tiles = modified_tiles;
 	weather_tiles = ALL_TILES;
 	refreshed = 0;
 	for (int t = 0; t < TILES; ++t) {
@@ -587,6 +599,7 @@ void DriveOnMud3D::mark(int p_x, int p_z) {
 			const uint64_t bit = uint64_t(1) << (z * NX + x);
 			dirty |= bit;
 			modified_tiles |= bit;
+			erosion_tiles |= bit;
 			weather_tiles |= bit | (bit >> NX) | ((bit << NX) & ALL_TILES);
 			if (x > 0) {
 				weather_tiles |= bit >> 1;
@@ -602,7 +615,9 @@ void DriveOnMud3D::reset_soil() {
 	heights.fill(0);
 	packing.fill(0);
 	archive.clear();
+	rain_seconds = 0;
 	modified_tiles = 0;
+	erosion_tiles = 0;
 	dirty = weather_tiles = ALL_TILES;
 	for (int i = 0; i < SIDE * ROWS; ++i) {
 		climate.write[i].water = fill_pool ? storage(i) : 0;
@@ -838,8 +853,10 @@ Vector2 DriveOnMud3D::press_tyre(Vector3 p_point, Vector3 p_heading, real_t p_wi
 // The RGBA8 mirror is for the lab surface only (R saturation, G 0..200 mm, B crust, A surface).
 void DriveOnMud3D::set_soil_preset(int p_mode) {
 	ERR_FAIL_INDEX(p_mode, 3);
+	erosion_tiles = modified_tiles;
 	weather_tiles = ALL_TILES;
 	weather_mode = -1;
+	rain_seconds = 0;
 	ambient = p_mode == 1 ? 1.0f : (p_mode == 2 ? 0.04f : 0.18f);
 	fill_pool = p_mode == 1;
 	Cell *cells = climate.ptrw();
@@ -867,6 +884,73 @@ Vector3 DriveOnMud3D::soil_at(Vector3 p_world) const {
 	return Vector3(c.wet, c.water, c.crust);
 }
 
+// Move loosened soil across the contact grid one edge at a time. The total
+// surface selects the downhill direction, but only displaced soil can yield.
+// This keeps a pristine slope unchanged and leaves a compacted track behind.
+bool DriveOnMud3D::erode_tracks(float p_seconds) {
+	const uint64_t active = erosion_tiles;
+	erosion_tiles = 0;
+	float *bed = heights.ptrw();
+	const float *ground = base.ptr();
+	const Cell *cells = climate.ptr();
+	const float *pack = packing.ptr();
+	bool moved = false;
+	const int strides[4] = { -1, 1, -SIDE, SIDE };
+	for (int t = 0; t < TILES; ++t) {
+		const uint64_t bit = uint64_t(1) << t;
+		if (!(active & bit)) {
+			continue;
+		}
+		const int sx = (t % NX) * SPAN;
+		const int sz = (t / NX) * SPAN;
+		for (int z = MAX(2, sz); z < MIN(ROWS - 2, sz + SPAN); ++z) {
+			for (int x = MAX(2, sx); x < MIN(SIDE - 2, sx + SPAN); ++x) {
+				const int i = z * SIDE + x;
+				if (bed[i] <= 0.0002f || cells[i].open_water) {
+					continue;
+				}
+				const Cell &c = cells[i];
+				if (c.wet < 1.0f || c.crust > 0) {
+					erosion_tiles |= bit; // check again as the shower softens this berm
+				}
+				const float soft = MAX(0.0f, (c.wet - 0.55f) / 0.45f) * (1 - c.crust);
+				const float rate = profiles[c.surface].wash_rate * soft * (1 - 0.6f * pack[i]);
+				if (rate <= 0) {
+					continue;
+				}
+				float weights[4] = {};
+				float total = 0;
+				for (int k = 0; k < 4; ++k) {
+					const int j = i + strides[k];
+					if (cells[j].open_water || cells[j].crust > 0.5f) {
+						continue;
+					}
+					const float drop = ground[i] + bed[i] - ground[j] - bed[j];
+					weights[k] = MAX(0.0f, drop - 0.0015f);
+					total += weights[k];
+				}
+				if (total <= 0) {
+					continue;
+				}
+				const float fraction = MIN(0.12f, MIN(0.4f, rate * p_seconds) * bed[i] / total);
+				for (int k = 0; k < 4; ++k) {
+					const int j = i + strides[k];
+					const float transfer = MIN(0.045f - bed[j], weights[k] * fraction);
+					if (transfer < 0.000002f) {
+						continue;
+					}
+					bed[i] -= transfer;
+					bed[j] += transfer;
+					mark(x, z);
+					mark(j % SIDE, j / SIDE);
+					moved = true;
+				}
+			}
+		}
+	}
+	return moved;
+}
+
 bool DriveOnMud3D::advance_weather(real_t p_seconds, bool p_rain, real_t p_sun) {
 	if (!(p_seconds > 0) || !Math::is_finite(p_seconds) || !Math::is_finite(p_sun)) {
 		return false;
@@ -875,6 +959,8 @@ bool DriveOnMud3D::advance_weather(real_t p_seconds, bool p_rain, real_t p_sun) 
 	if (weather_mode != mode) {
 		weather_tiles = ALL_TILES;
 		weather_mode = mode;
+		rain_seconds = 0;
+		erosion_tiles = modified_tiles;
 	}
 	const float dt = MIN(p_seconds, 4.0);
 	const float heat = CLAMP(p_sun, 0, 1);
@@ -883,6 +969,15 @@ bool DriveOnMud3D::advance_weather(real_t p_seconds, bool p_rain, real_t p_sun) 
 		fill_pool = true;
 	} else if (!p_rain && heat > 0 && ambient <= 0.04f) {
 		fill_pool = false;
+	}
+	// Only rain remobilises spoil. Curing, idle and pristine tiles stay cheap.
+	bool washed = false;
+	if (p_rain && erosion_tiles) {
+		rain_seconds += dt;
+		if (rain_seconds >= 1.0f) {
+			washed = erode_tracks(rain_seconds);
+			rain_seconds = 0;
+		}
 	}
 	if (!weather_tiles) {
 		return false;
@@ -960,7 +1055,7 @@ bool DriveOnMud3D::advance_weather(real_t p_seconds, bool p_rain, real_t p_sun) 
 			flowed |= exchange(flow, sub_dt);
 		}
 	}
-	return flowed || changed;
+	return washed || flowed || changed;
 }
 
 // Process each shared face once. In-place, bounded pair transfers cannot

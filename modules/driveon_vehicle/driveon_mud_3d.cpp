@@ -688,13 +688,15 @@ void DriveOnMud3D::_notification(int p_what) {
 // updates at most once per batch regardless of how many tyres touched it.
 void DriveOnMud3D::publish() {
 	DriveOnProfile::Timer timer(DriveOnProfile::PUBLISH);
+	const int count = (SPAN + 1) * (SPAN + 1);
+	if (publish_scratch.size() != count) {
+		publish_scratch.resize(count);
+	}
 	for (int t = 0; t < TILES; ++t) {
 		if (!(dirty & (uint64_t(1) << t))) {
 			continue;
 		}
-		Vector<real_t> samples;
-		samples.resize((SPAN + 1) * (SPAN + 1));
-		real_t *dst = samples.ptrw();
+		real_t *dst = publish_scratch.ptrw();
 		const float *src = heights.ptr() + (t / NX) * SPAN * SIDE + (t % NX) * SPAN;
 		const float *terrain = base.ptr() + (src - heights.ptr());
 		for (int z = 0; z <= SPAN; ++z) {
@@ -702,7 +704,7 @@ void DriveOnMud3D::publish() {
 				*dst++ = (src[z * SIDE + x] + terrain[z * SIDE + x]) * GRID;
 			}
 		}
-		tiles[t]->set_map_data(samples);
+		tiles[t]->set_map_data(publish_scratch);
 		if (DriveOnProfile::active) {
 			DriveOnProfile::active->tiles++;
 		}

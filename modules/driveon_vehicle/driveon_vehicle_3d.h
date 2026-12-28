@@ -44,6 +44,8 @@ class DriveOnVehicle3D : public RigidBody3D {
 	} wheels[4];
 
 	int lod = 0;
+	ObjectID focus_cache;
+	uint64_t focus_cache_tick = 0;
 	real_t throttle = 0;
 	real_t brake = 0;
 	real_t steering = 0;

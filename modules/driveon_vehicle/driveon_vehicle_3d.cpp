@@ -417,8 +417,17 @@ void DriveOnVehicle3D::_body_state_changed(PhysicsDirectBodyState3D *p_state) {
 
 	const Transform3D frame = p_state->get_transform();
 	// Opt in per scene. Keep the focus vehicle and unconfigured worlds at full fidelity.
-	Node3D *focus = Object::cast_to<Node3D>(get_tree()->get_first_node_in_group(SNAME("driveon_player")));
-	if (focus && focus != this && focus->get_world_3d() == get_world_3d()) {
+	// Cache the group lookup for 15 physics ticks instead of scanning every 120 Hz step.
+	const uint64_t cur_tick = Engine::get_singleton()->get_physics_frames();
+	Node3D *focus = nullptr;
+	if (focus_cache_tick == 0 || cur_tick - focus_cache_tick >= 15) {
+		focus = Object::cast_to<Node3D>(get_tree()->get_first_node_in_group(SNAME("driveon_player")));
+		focus_cache = focus ? focus->get_instance_id() : ObjectID();
+		focus_cache_tick = cur_tick;
+	} else if (focus_cache.is_valid()) {
+		focus = Object::cast_to<Node3D>(ObjectDB::get_instance(focus_cache));
+	}
+	if (focus && focus != this && focus->is_inside_tree() && focus->get_world_3d() == get_world_3d()) {
 		const real_t d2 = frame.origin.distance_squared_to(focus->get_global_position());
 		const int outer = lod == 2 ? 110 : 120;
 		const int inner = lod == 0 ? 45 : 40;

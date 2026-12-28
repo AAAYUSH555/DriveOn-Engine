@@ -103,6 +103,7 @@ class DriveOnMud3D : public StaticBody3D {
 	uint64_t dirty = 0;
 	uint32_t revision = 0;
 	real_t elapsed = 0;
+	Vector<real_t> publish_scratch;
 	void mark(int p_x, int p_z);
 	void publish();
 

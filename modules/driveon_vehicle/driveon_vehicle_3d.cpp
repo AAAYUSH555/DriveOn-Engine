@@ -72,6 +72,26 @@ void DriveOnVehicle3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_water_resource"), &DriveOnVehicle3D::get_water_resource);
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "water_resource", PROPERTY_HINT_RESOURCE_TYPE, "DriveOnWaterField"), "set_water_resource", "get_water_resource");
 
+	ADD_GROUP("Handling", "");
+	ClassDB::bind_method(D_METHOD("set_front_anti_roll_n_m", "value"), &DriveOnVehicle3D::set_front_anti_roll_n_m);
+	ClassDB::bind_method(D_METHOD("get_front_anti_roll_n_m"), &DriveOnVehicle3D::get_front_anti_roll_n_m);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "front_anti_roll_n_m", PROPERTY_HINT_RANGE, "0,40000,10,or_greater,suffix:N/m"), "set_front_anti_roll_n_m", "get_front_anti_roll_n_m");
+	ClassDB::bind_method(D_METHOD("set_rear_anti_roll_n_m", "value"), &DriveOnVehicle3D::set_rear_anti_roll_n_m);
+	ClassDB::bind_method(D_METHOD("get_rear_anti_roll_n_m"), &DriveOnVehicle3D::get_rear_anti_roll_n_m);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "rear_anti_roll_n_m", PROPERTY_HINT_RANGE, "0,40000,10,or_greater,suffix:N/m"), "set_rear_anti_roll_n_m", "get_rear_anti_roll_n_m");
+	ClassDB::bind_method(D_METHOD("set_engine_braking_nm", "value"), &DriveOnVehicle3D::set_engine_braking_nm);
+	ClassDB::bind_method(D_METHOD("get_engine_braking_nm"), &DriveOnVehicle3D::get_engine_braking_nm);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "engine_braking_nm", PROPERTY_HINT_RANGE, "0,400,1,or_greater,suffix:Nm"), "set_engine_braking_nm", "get_engine_braking_nm");
+	ClassDB::bind_method(D_METHOD("set_speed_steer_falloff", "value"), &DriveOnVehicle3D::set_speed_steer_falloff);
+	ClassDB::bind_method(D_METHOD("get_speed_steer_falloff"), &DriveOnVehicle3D::get_speed_steer_falloff);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "speed_steer_falloff", PROPERTY_HINT_RANGE, "0,0.2,0.001"), "set_speed_steer_falloff", "get_speed_steer_falloff");
+	ClassDB::bind_method(D_METHOD("set_steer_return_rate", "value"), &DriveOnVehicle3D::set_steer_return_rate);
+	ClassDB::bind_method(D_METHOD("get_steer_return_rate"), &DriveOnVehicle3D::get_steer_return_rate);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "steer_return_rate", PROPERTY_HINT_RANGE, "0.5,10,0.1"), "set_steer_return_rate", "get_steer_return_rate");
+	ClassDB::bind_method(D_METHOD("set_grip_curve_sharpness", "value"), &DriveOnVehicle3D::set_grip_curve_sharpness);
+	ClassDB::bind_method(D_METHOD("get_grip_curve_sharpness"), &DriveOnVehicle3D::get_grip_curve_sharpness);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "grip_curve_sharpness", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_grip_curve_sharpness", "get_grip_curve_sharpness");
+
 	const char *prefixes[] = { "front_left_", "front_right_", "rear_left_", "rear_right_" };
 	const char *labels[] = { "Front Left", "Front Right", "Rear Left", "Rear Right" };
 	for (int i = 0; i < 4; ++i) {
@@ -257,6 +277,36 @@ void DriveOnVehicle3D::set_hull_displacement_m3(real_t p_value) {
 	hull_displacement_m3 = p_value;
 }
 
+void DriveOnVehicle3D::set_front_anti_roll_n_m(real_t p_value) {
+	ERR_FAIL_COND(!Math::is_finite(p_value));
+	front_anti_roll_n_m = CLAMP(p_value, 0, 40000);
+}
+
+void DriveOnVehicle3D::set_rear_anti_roll_n_m(real_t p_value) {
+	ERR_FAIL_COND(!Math::is_finite(p_value));
+	rear_anti_roll_n_m = CLAMP(p_value, 0, 40000);
+}
+
+void DriveOnVehicle3D::set_engine_braking_nm(real_t p_value) {
+	ERR_FAIL_COND(!Math::is_finite(p_value));
+	engine_braking_nm = CLAMP(p_value, 0, 400);
+}
+
+void DriveOnVehicle3D::set_speed_steer_falloff(real_t p_value) {
+	ERR_FAIL_COND(!Math::is_finite(p_value));
+	speed_steer_falloff = CLAMP(p_value, 0, 0.2);
+}
+
+void DriveOnVehicle3D::set_steer_return_rate(real_t p_value) {
+	ERR_FAIL_COND(!Math::is_finite(p_value));
+	steer_return_rate = CLAMP(p_value, 0.5, 10.0);
+}
+
+void DriveOnVehicle3D::set_grip_curve_sharpness(real_t p_value) {
+	ERR_FAIL_COND(!Math::is_finite(p_value));
+	grip_curve_sharpness = CLAMP(p_value, 0, 1.0);
+}
+
 // Apply the reaction impulses after road and brake impulses. Each spool
 // conserves angular momentum even with unequal left/right wheel inertias.
 // An open axle's carrier rotates at the arithmetic mean of its shafts.
@@ -389,15 +439,25 @@ void DriveOnVehicle3D::_body_state_changed(PhysicsDirectBodyState3D *p_state) {
 	ray.exclude.insert(get_rid());
 	ray.collision_mask = get_collision_mask();
 
-	// Signed overall gear ratio, with an idle clutch and soft rev limiter.
+	// Signed overall gear ratio, with an idle clutch, soft rev limiter, and optional engine braking.
 	const real_t front_speed = (wheels[0].omega + wheels[1].omega) * 0.5;
 	const real_t rear_speed = (wheels[2].omega + wheels[3].omega) * 0.5;
 	const real_t ratio = reduction * (low_range_enabled ? low_range_multiplier : 1);
 	const real_t shaft_speed = (front_speed * front_share + rear_speed * (1 - front_share)) * ratio;
 	rpm = MAX(850, Math::abs(shaft_speed) * 60 / Math::TAU);
 	const real_t curve = CLAMP(0.7 + (rpm - 850) / 7200, 0, 1) * CLAMP((5600 - rpm) / 1050, 0, 1);
-	const real_t drive = peak_torque * curve * throttle * ratio * 0.88;
-	rack = approach(rack, steering * 0.56, 1.6 * dt);
+	real_t drive = peak_torque * curve * throttle * ratio * 0.88;
+	if (engine_braking_nm > 0 && Math::abs(ratio) > 0.01 && throttle < 0.08 && rpm > 950) {
+		const real_t off_throttle = (0.08 - throttle) / 0.08;
+		const real_t brake_load = CLAMP((rpm - 950) / 4200, 0, 1);
+		const real_t drag_dir = shaft_speed > 0 ? -1.0 : 1.0;
+		drive += drag_dir * engine_braking_nm * off_throttle * brake_load * Math::abs(ratio) * 0.35;
+	}
+	const real_t fwd_speed = Math::abs(linear.dot(-frame.basis.get_column(2)));
+	const real_t max_lock = 0.56 / (1 + fwd_speed * speed_steer_falloff);
+	const real_t steer_target = steering * max_lock;
+	const bool returning = Math::abs(steer_target) < Math::abs(rack) || (steer_target * rack < 0);
+	rack = approach(rack, steer_target, (returning ? steer_return_rate : 1.65) * dt);
 	const real_t wheelbase = Math::abs(wheels[2].mount.z - wheels[0].mount.z);
 	const real_t turn = Math::tan(rack);
 	const real_t gravity = Math::abs(p_state->get_total_gravity().y);
@@ -580,8 +640,21 @@ void DriveOnVehicle3D::_body_state_changed(PhysicsDirectBodyState3D *p_state) {
 				w.immersion = MAX(0, real_t(hit.collider->get_meta(SNAME("ford_level"))) - hit.position.y);
 			}
 			// Combined longitudinal and lateral demand shares one friction circle.
+			// When grip_curve_sharpness > 0, tires peak smoothly and drop gently
+			// into dynamic slide grip past peak demand instead of hitting a flat wall.
+			const real_t limit = w.grip * normal_j;
 			const real_t demand = Math::sqrt(traction * traction + corner * corner);
-			const real_t scale = demand > 0 ? MIN(1, w.grip * normal_j / demand) : 1;
+			real_t scale = 1;
+			if (demand > 0) {
+				if (grip_curve_sharpness > 0 && !holding && limit > 0) {
+					const real_t ratio_d = demand / limit;
+					const real_t shaped = ratio_d / (1 + grip_curve_sharpness * 0.14 * MAX(0, ratio_d - 0.85));
+					const real_t slide_cap = limit * (1 - grip_curve_sharpness * 0.18 * CLAMP((ratio_d - 1.0) / 1.4, 0, 1));
+					scale = MIN(slide_cap, shaped * limit) / demand;
+				} else {
+					scale = MIN(1, limit / demand);
+				}
+			}
 			traction *= scale;
 			const Vector3 impulse = normal * normal_j + forward * (traction - sink_drag) + lateral * (corner * scale);
 			w.omega = approach(w.omega - traction * rolling_radius / w.inertia, 0, reserve);
@@ -629,6 +702,25 @@ void DriveOnVehicle3D::_body_state_changed(PhysicsDirectBodyState3D *p_state) {
 			const real_t fraction = MIN(1, w.immersion / (2 * w.radius));
 			w.coating *= Math::exp(-dt * fraction * Math::abs(w.omega) * 0.48);
 		}
+	}
+	// Native anti-roll bars (swaybars): transfer vertical load across each axle
+	// proportionally to left/right compression difference.
+	const real_t arb_rates[2] = { front_anti_roll_n_m, rear_anti_roll_n_m };
+	for (int a = 0; a < 2; ++a) {
+		if (arb_rates[a] <= 0) {
+			continue;
+		}
+		const Wheel &l = wheels[2 * a];
+		const Wheel &r = wheels[2 * a + 1];
+		if (!l.contact || !r.contact) {
+			continue;
+		}
+		const real_t comp_l = l.rest - l.length;
+		const real_t comp_r = r.rest - r.length;
+		const real_t force = CLAMP((comp_l - comp_r) * arb_rates[a], -18000, 18000);
+		// Equal-and-opposite pure roll couple so net vertical force is zero.
+		p_state->apply_impulse(up * (force * dt), frame.xform(l.mount) - frame.origin);
+		p_state->apply_impulse(up * (-force * dt), frame.xform(r.mount) - frame.origin);
 	}
 	if (front_diff_locked || rear_diff_locked || center_diff_locked) {
 		solve_locks(dt);

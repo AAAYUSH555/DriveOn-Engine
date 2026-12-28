@@ -62,6 +62,12 @@ class DriveOnVehicle3D : public RigidBody3D {
 	bool low_range_enabled = false;
 	real_t low_range_multiplier = 2.72;
 	real_t hull_displacement_m3 = 0.74;
+	real_t front_anti_roll_n_m = 0;
+	real_t rear_anti_roll_n_m = 0;
+	real_t engine_braking_nm = 0;
+	real_t speed_steer_falloff = 0;
+	real_t steer_return_rate = 2.6;
+	real_t grip_curve_sharpness = 0;
 	void solve_locks(real_t p_dt);
 	real_t lift_n = 0;
 	real_t max_water_depth = 0;
@@ -108,6 +114,18 @@ public:
 	real_t get_low_range_multiplier() const { return low_range_multiplier; }
 	void set_hull_displacement_m3(real_t p_value);
 	real_t get_hull_displacement_m3() const { return hull_displacement_m3; }
+	void set_front_anti_roll_n_m(real_t p_value);
+	real_t get_front_anti_roll_n_m() const { return front_anti_roll_n_m; }
+	void set_rear_anti_roll_n_m(real_t p_value);
+	real_t get_rear_anti_roll_n_m() const { return rear_anti_roll_n_m; }
+	void set_engine_braking_nm(real_t p_value);
+	real_t get_engine_braking_nm() const { return engine_braking_nm; }
+	void set_speed_steer_falloff(real_t p_value);
+	real_t get_speed_steer_falloff() const { return speed_steer_falloff; }
+	void set_steer_return_rate(real_t p_value);
+	real_t get_steer_return_rate() const { return steer_return_rate; }
+	void set_grip_curve_sharpness(real_t p_value);
+	real_t get_grip_curve_sharpness() const { return grip_curve_sharpness; }
 	void set_water_resource(const Ref<DriveOnWaterField> &p_field);
 	Ref<DriveOnWaterField> get_water_resource() const { return water_resource; }
 	void set_water_body(real_t p_level, Vector3 p_flow_velocity);

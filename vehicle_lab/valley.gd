@@ -75,6 +75,10 @@ var telemetry: Array[Dictionary] = [{}, {}, {}, {}]
 var psi := 20
 var gear := 2
 var drive := 0
+var auto_gear := true
+var shift_cd := 0.0
+var diffs_locked := false
+var low_range := false
 var view := 0
 var rain := false
 var drying := false
@@ -83,6 +87,12 @@ var status := "Clear"
 var weather_clock := 0.0
 var sunny_energy := 1.85
 var sim_time := 0.0
+var cam_shake := 0.0
+var cam_pull := 0.0
+var cam_yaw := 0.0
+var prev_cam_comp := PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
+var cur_throttle := 0.0
+var audio := preload("res://car_audio.gd").new()
 var rings := PackedVector4Array()
 var ring_idx := 0
 var last_wheel_ring := PackedFloat32Array([-1, -1, -1, -1])
@@ -741,6 +751,15 @@ func _spawn_car() -> void:
 		car.setup_wheel(i, RB_MOUNTS[i], RB_RADIUS, 3.6, RB_REST, RB_TRAVEL, RB_SPRING, RB_DAMP)
 		car.set_tyre_pressure(i, psi)
 
+	# Native handling tuning: planted rear swaybar, soft front for articulation,
+	# engine braking, speed-sensitive steering, and progressive tyre breakaway.
+	car.front_anti_roll_n_m = 4500.0
+	car.rear_anti_roll_n_m = 9500.0
+	car.engine_braking_nm = 68.0
+	car.speed_steer_falloff = 0.042
+	car.steer_return_rate = 3.2
+	car.grip_curve_sharpness = 0.55
+
 	# Mount the real SP ROCKBOUNCER 4X4 (kestrel_4x4.scn) in Blender Z-up mm -> Godot Y-up m!
 	var rb_scene := KESTREL_SCN.instantiate() as Node3D
 	rb_scene.name = "RockBouncerModel"
@@ -855,6 +874,8 @@ func _ready() -> void:
 	_build_scenery()
 	line.setup(self)
 	_spawn_car()
+	cam_yaw = car.global_basis.get_euler().y
+	add_child(audio)
 	_setup_rain_and_hud()
 	_update_camera(1.0)
 
@@ -902,8 +923,22 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		KEY_B:
 			car.mass = 2448.0 if car.mass < 2100 else 1848.0
 			car.inertia = Vector3(2950, 3550, 1180) * (car.mass / 1848.0)
-		KEY_Q: gear = maxi(0, gear - 1)
-		KEY_E: gear = mini(GEARS.size() - 1, gear + 1)
+		KEY_Q:
+			auto_gear = false
+			gear = maxi(0, gear - 1)
+		KEY_E:
+			auto_gear = false
+			gear = mini(GEARS.size() - 1, gear + 1)
+		KEY_M:
+			auto_gear = not auto_gear
+		KEY_X:
+			diffs_locked = not diffs_locked
+			car.front_diff_locked = diffs_locked
+			car.rear_diff_locked = diffs_locked
+			car.center_diff_locked = diffs_locked
+		KEY_SHIFT:
+			low_range = not low_range
+			car.low_range_enabled = low_range
 		KEY_T: drive = (drive + 1) % 3
 		KEY_C: view = (view + 1) % 3
 		KEY_V: view = 0 if view == 3 else 3
@@ -955,6 +990,8 @@ func _physics_process(dt: float) -> void:
 		car.look_at(Vector3(np.x, sy + 1.02, np.y), Vector3.UP)
 		car.reset_physics_interpolation()
 		gear = 2
+		cam_yaw = car.global_basis.get_euler().y
+		cam_shake = 0.0
 		_update_camera(1.0)
 	_follow_vehicle()
 	_sync_bed()
@@ -962,13 +999,39 @@ func _physics_process(dt: float) -> void:
 	line.tick(car,dt,float(Input.is_physical_key_pressed(KEY_K))-float(Input.is_physical_key_pressed(KEY_U)))
 	brush.tick(car,dt)
 	immersion = _lagoon_ford(dt)
+	var raw_w := float(Input.is_physical_key_pressed(KEY_W))
+	var raw_s := float(Input.is_physical_key_pressed(KEY_S))
+	var steer := float(Input.is_physical_key_pressed(KEY_A)) - float(Input.is_physical_key_pressed(KEY_D))
+	var handbrake := float(Input.is_physical_key_pressed(KEY_SPACE))
+	var fwd_speed := car.linear_velocity.dot(-car.global_basis.z)
+	var thr := raw_w
+	var brk := raw_s
+	if auto_gear:
+		shift_cd = maxf(0.0, shift_cd - dt)
+		var rpm := car.get_engine_rpm()
+		if raw_s > 0.0 and fwd_speed < 0.85:
+			gear = 0
+			thr = raw_s
+			brk = 0.0
+		elif raw_w > 0.0 and gear == 0:
+			if fwd_speed > -0.85:
+				gear = 2
+				shift_cd = 0.45
+			else:
+				thr = 0.0
+				brk = raw_w
+		elif gear >= 2 and shift_cd <= 0.0 and not low_range:
+			if rpm > 4750.0 and gear < GEARS.size() - 1 and raw_w > 0.0:
+				gear += 1
+				shift_cd = 0.48
+			elif rpm < 2050.0 and gear > 2:
+				gear -= 1
+				shift_cd = 0.35
+		elif gear == 0 and raw_s <= 0.0 and absf(fwd_speed) < 0.6:
+			gear = 2
+	cur_throttle = thr
 	car.set_drivetrain(495, GEARS[gear], SPLITS[drive])
-	car.set_inputs(
-		float(Input.is_physical_key_pressed(KEY_W)),
-		float(Input.is_physical_key_pressed(KEY_S)),
-		float(Input.is_physical_key_pressed(KEY_A)) - float(Input.is_physical_key_pressed(KEY_D)),
-		float(Input.is_physical_key_pressed(KEY_SPACE))
-	)
+	car.set_inputs(thr, brk, steer, handbrake)
 	if rain or drying or sim_time-last_ring_hit<4.0:
 		weather_clock += dt
 		if weather_clock >= 0.2:
@@ -995,6 +1058,7 @@ func _wheel_ripple(i: int, st: Dictionary) -> void:
 
 func _update_camera(dt: float) -> void:
 	if view == 3:
+		cam.fov = lerpf(cam.fov, 60.0, 1.0 - exp(-8.0 * dt))
 		var tgt := car.to_global(Vector3(-0.72, -0.35, -1.55))
 		var eye := car.to_global(Vector3(-2.35, 0.05, -2.55))
 		var gy := ValleyMap.sample_height(eye.x, eye.z)+mud.soil_at(eye).y
@@ -1005,14 +1069,27 @@ func _update_camera(dt: float) -> void:
 		cam.look_at(tgt, Vector3.UP)
 		return
 	var body := car.global_transform
-	var yaw := Basis(Vector3.UP, body.basis.get_euler().y)
-	var offs: Array[Vector3] = [Vector3(0.0, 2.85, 7.1), Vector3(6.2, 1.35, 0.4), Vector3(-3.3, 0.82, 3.6)]
+	var body_yaw := body.basis.get_euler().y
+	var vel_flat := Vector3(car.linear_velocity.x, 0.0, car.linear_velocity.z)
+	var spd := vel_flat.length()
+	var target_yaw := body_yaw
+	if view == 0 and spd > 2.5 and car.linear_velocity.dot(-body.basis.z) > 1.2:
+		var vel_yaw := atan2(-vel_flat.x, -vel_flat.z)
+		target_yaw = lerp_angle(body_yaw, vel_yaw, clampf((spd - 2.5) / 14.0, 0.0, 0.38))
+	cam_yaw = lerp_angle(cam_yaw, target_yaw, 1.0 - exp((-6.5 if view == 0 else -12.0) * dt))
+	var yaw := Basis(Vector3.UP, cam_yaw)
+	var desired_pull := clampf(cur_throttle * 0.45 + spd * 0.032, 0.0, 1.15) if view == 0 else 0.0
+	cam_pull = lerpf(cam_pull, desired_pull, 1.0 - exp(-4.5 * dt))
+	var offs: Array[Vector3] = [Vector3(0.0, 2.65, 6.85 + cam_pull), Vector3(6.2, 1.35, 0.4), Vector3(-3.3, 0.82, 3.6)]
 	var target_pos := body.origin + yaw * offs[view]
 	target_pos.y = maxf(target_pos.y, ValleyMap.sample_height(target_pos.x, target_pos.z) + 0.55)
-	cam.position = cam.position.lerp(target_pos, 1.0 - exp(-10.0 * dt))
+	cam.position = cam.position.lerp(target_pos, 1.0 - exp(-9.0 * dt))
 	var water_at_eye := car.sample_water(cam.position)
 	if water_at_eye.w>0: cam.position.y = maxf(cam.position.y,water_at_eye.y+0.32)
-	cam.look_at(body.origin + yaw * Vector3(0.0, 0.25, -1.6 if view == 0 else 0.0), Vector3.UP)
+	cam_shake = lerpf(cam_shake, 0.0, 1.0 - exp(-10.0 * dt))
+	var jitter := Vector3(sin(sim_time * 47.0), cos(sim_time * 61.0), 0.0) * (cam_shake * 0.055)
+	cam.fov = lerpf(cam.fov, clampf(60.0 + spd * 0.36, 60.0, 69.0) if view == 0 else 60.0, 1.0 - exp(-4.0 * dt))
+	cam.look_at(body.origin + yaw * Vector3(0.0, 0.25, -1.7 if view == 0 else 0.0) + jitter, Vector3.UP)
 
 func _process(dt: float) -> void:
 	sim_time += dt
@@ -1052,6 +1129,14 @@ func _process(dt: float) -> void:
 		patch_mat.set_shader_parameter("seconds", sim_time)
 
 	line.draw(car)
+	for i in 4:
+		var st_c: Dictionary = telemetry[i]
+		var comp := float(st_c.get("compression_m", 0.0)) if st_c.get("contact", false) else 0.0
+		var dcomp := absf(comp - prev_cam_comp[i]) / maxf(dt, 0.008)
+		prev_cam_comp[i] = comp
+		if dcomp > 1.4:
+			cam_shake = maxf(cam_shake, clampf((dcomp - 1.4) * 0.22, 0.0, 1.0))
+	audio.update_state(car.get_engine_rpm(), cur_throttle, telemetry, immersion, car.linear_velocity.length(), dt)
 	_update_camera(dt)
 	display_t -= dt
 	if display_t > 0.0:
@@ -1070,13 +1155,14 @@ func _process(dt: float) -> void:
 						var s := mud.soil_at(p + Vector3(ox, 0.0, oz))
 						max_wet = maxf(max_wet, s.x)
 						max_w = maxf(max_w, s.y)
-	hud.text = "%s  %s  %d km/h  %d rpm  |  %d FPS\n%d PSI [-/+]  %d kg [B]  Rut %.0f mm" % [
-		DRIVES[drive], GEAR_NAMES[gear], roundi(car.linear_velocity.length() * 3.6), roundi(car.get_engine_rpm()),
-		roundi(Engine.get_frames_per_second()), psi, roundi(car.mass), max_rut * 1000.0
+	hud.text = "%s%s  %s%s  %d km/h  %d rpm  |  %d FPS\n%d PSI [-/+]  %d kg [B]  Diff:%s [X]  Rut %.0f mm" % [
+		DRIVES[drive], " LO" if low_range else "", "A" if auto_gear else "M", GEAR_NAMES[gear],
+		roundi(car.linear_velocity.length() * 3.6), roundi(car.get_engine_rpm()),
+		roundi(Engine.get_frames_per_second()), psi, roundi(car.mass), "LOCK" if diffs_locked else "OPEN", max_rut * 1000.0
 	]
 	if immersion > 0.01:
 		hud.text += "\nTyres %d cm   Current %.1f m/s   Lift %.1f kN" % [roundi(immersion*100),current_speed,car.get_water_lift()*0.001]
 	readout.text = "%s%s  Soil %d%%  Puddle %.1f mm\nG Rain  F Fast sun  5 Dry  6 Soaked  7 Baked" % [
 		status, " 12x" if fast else "", roundi(max_wet * 100.0), max_w * 1000.0
 	]
-	stats.text = line.label()+"    8 River ford\nWASD Drive  Space Handbrake  Q/E Gear  T 4WD/RWD/FWD  C Camera  V Flex  F5/F9 Save/Load Ruts  R Reset  L Lab  Esc"
+	stats.text = line.label()+"    8 River ford\nWASD Drive  Space Brake  M Auto/Man  Q/E Gear  Shift Low  X Diffs  T Drive  C Cam  V Flex  R Reset  Esc"

@@ -91,10 +91,28 @@ var car = new DriveOnVehicle3D
 - Standalone C# smoke build (`Smoke.csproj` against `GodotSharp.dll`) — **PASS** (`0 Warning(s), 0 Error(s)`).
 - Headless `vehicle_lab` checks — **12/12 PASS** (`check_detail`, `check_erosion`, `check_flow`, `check_ground`, `check_lod`, `check_mud`, `check_recovery`, `check_rivers`, `check_stream`, `check_tyres`, `check_valley`, `check_weather`).
 
+## Export & deployment verification
+
+### Windows standalone export (`template_release`, verified)
+Built cleanly with `platform=windows target=template_release arch=x86_64 use_mingw=yes use_llvm=yes module_mono_enabled=yes d3d12=no accesskit=no winrt=no angle=no extra_suffix=driveon debug_symbols=no scu_build=yes scu_limit=8 optimize=none -j2` (`26m 10s`, zero errors; `libmodule_driveon_vehicle` verified cleanly with `TOOLS_ENABLED` off):
+- Template binaries: `bin/godot.windows.template_release.x86_64.llvm.driveon.mono.exe` (`137 MB`) and `.console.exe` (`156,160 B`).
+- **GDScript standalone export** (`win_export_test`, `embed_pck=true`, `144 MB` single `.exe`, run from `out/` with no editor): **PASS** (`STANDALONE_EXPORT_DONE failures=0`, `EXPORT_IS_EDITOR=false`, rain moisture, transformed `DriveOnWaterField`, `4.02 m` drive, `82.11 mm` rut cut, eviction restore, unsupported buoyancy `15,122 N` / `0.97 m/s`).
+- **C# standalone export** (`CsExportCheck.sln` + `CsExportCheck.csproj` targeting `net8.0`, `data_CsExportCheck_windows_x86_64/` generated cleanly, run from `out/` with no editor): **PASS** (`CS_EXPORT_RUNTIME ok=True is_editor=False psi=22 lift=0`).
+- **C# export tip:** include a `.sln` alongside `.csproj`, and in `NuGet.Config` use `<packageSourceMapping>` to map `Godot.*` to `bin/GodotSharp/Tools/nupkgs` and `*` to `nuget.org` so `dotnet publish -r win-x64` can fetch the .NET runtime pack while keeping DriveOn's custom `GodotSharp`.
+
+### Android export template audit (not yet built)
+Checked against [platform/android/detect.py](platform/android/detect.py) and [platform/android/java/app/config.gradle](platform/android/java/app/config.gradle) (`minSdk 24`, `compileSdk 36`, `targetSdk 36`, `buildTools 36.1.0`, `ndkVersion 29.0.14206865`, AGP `8.6.1`):
+- **Already installed:** `C:\Users\Ayush\Android\sdk` (`build-tools/34.0.0`, `platforms/android-34`, `cmdline-tools/latest`, `platform-tools`, `licenses`), OpenJDK `21.0.10` (`JAVA_HOME` set), `adb 37.0.1`, `.android/debug.keystore`, `.gradle`, `.NET 8.0.428` / `9.0.321`, `84 GB` free on `C:`. (`C:\Users\Ayush\AndroidSDK` is an older partial copy without `platforms`.)
+- **Still missing to build custom Android templates:**
+  1. `ANDROID_HOME` / `ANDROID_SDK_ROOT` env vars are unset (point to `C:\Users\Ayush\Android\sdk`).
+  2. `ndk;29.0.14206865`
+  3. `platforms;android-36` and `build-tools;36.1.0`
+- Build with `-j1` or `-j2` (`i3-1305U`, `7.7 GB` RAM).
+
 ## Remaining gaps
 
-1. **Standalone Windows and Android export templates** containing `module_driveon_vehicle` are not yet built or tested.
-2. **GPU visual test `check_tread.gd`** requires a rendering window (`frame_post_draw`) and was not run in this headless batch.
-3. **Editor preview scope:** `DriveOnWheelGizmo` draws wheel mounts, radii, rest length, and travel; `DriveOnGroundConfig` / `DriveOnWaterField` do not yet have viewport gizmos or Terrain3D adapters.
-4. **Water & valley assumptions:** `vehicle_lab/valley.gdshader` still expects its own baked `161×161 / 220 m` island layout; fresh projects supply their own visual mesh and shader.
-5. **Android device testing** and C# runtime execution inside an exported binary remain unverified.
+1. **Production optimization:** both the editor and `template_release` binaries currently use `optimize=none` (`137 MB` template); an `optimize=speed` release template is still pending for final shipped performance and size.
+2. **Android export templates & device testing** (`arm64-v8a`, Vulkan Mobile on hardware) are still unbuilt and untested.
+3. **GPU visual test `check_tread.gd`** requires a rendering window (`frame_post_draw`) and was not run in this headless batch.
+4. **Editor preview scope:** `DriveOnWheelGizmo` draws wheel mounts, radii, rest length, and travel; `DriveOnGroundConfig` / `DriveOnWaterField` do not yet have viewport gizmos or Terrain3D adapters.
+5. **Water & valley assumptions:** `vehicle_lab/valley.gdshader` still expects its own baked `161×161 / 220 m` island layout; fresh projects supply their own visual mesh and shader.

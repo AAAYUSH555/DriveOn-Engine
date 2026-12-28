@@ -43,6 +43,9 @@ const RB_MOUNTS := [
 ]
 
 var water_mask := PackedByteArray()
+var flow_data := PackedVector4Array()
+var river_level: ImageTexture
+var current_speed := 0.0
 var substrate := PackedByteArray()
 var mud: DriveOnMud3D
 var car: DriveOnVehicle3D
@@ -88,6 +91,7 @@ var next_hydro_sync := 0.0
 var immersion := 0.0
 var display_t := 0.0
 var reset_pending := false
+var reset_ford := false
 
 var hud := Label.new()
 var readout := Label.new()
@@ -123,6 +127,7 @@ func _apply_terrain_textures(m: ShaderMaterial) -> void:
 	m.set_shader_parameter("tex_cliff_alb", TEX_CLIFF_ALB)
 	m.set_shader_parameter("tex_cliff_nrm", TEX_CLIFF_NRM)
 	m.set_shader_parameter("trail_mask", trail_tex)
+	m.set_shader_parameter("river_level",river_level)
 	m.set_shader_parameter("bog_center", Vector2(MUD_CENTER.x,MUD_CENTER.z))
 	m.set_shader_parameter("win_half", Vector2(HALF_W, HALF_W))
 
@@ -212,6 +217,17 @@ func _map_water() -> void:
 			elif water_mask[idx]:
 				substrate[idx] = substrate[idx] | 128
 				water_mask[idx] = 255
+
+	flow_data = ValleyMap.water.duplicate()
+	ValleyMap.Rivers.connect_coast(flow_data,h,water_mask,N,STEP)
+	var levels := PackedFloat32Array()
+	levels.resize(N*N)
+	for k in N*N:
+		var sample: Vector4 = flow_data[k]
+		levels[k] = sample.y
+		if sample.w>0:
+			substrate[k] |= 128
+	river_level = ImageTexture.create_from_image(Image.create_from_data(N,N,false,Image.FORMAT_RF,levels.to_byte_array()))
 
 func _stream_at(p: Vector3) -> void:
 	if mud.stream_ground(p):
@@ -355,32 +371,13 @@ func _build_island_and_water() -> void:
 	island_body.add_child(shell)
 	add_child(island_body)
 
-	# 3. Outer turquoise lagoon & sea sheet extending to horizon
-	var wst := SurfaceTool.new()
-	wst.begin(Mesh.PRIMITIVE_TRIANGLES)
-	const WN := 104
-	const WSIZE := 320.0
-	const WSTEP := WSIZE / float(WN - 1)
-	for j in WN:
-		var z := -WSIZE * 0.5 + float(j) * WSTEP
-		for i in WN:
-			var x := -WSIZE * 0.5 + float(i) * WSTEP + 45.0
-			var ground_y := ValleyMap.sample_height(x, z)
-			var d := WATER_Y - ground_y
-			wst.set_uv(Vector2(d, 0.0))
-			wst.add_vertex(Vector3(x, WATER_Y, z))
-			if i > 0 and j > 0:
-				var v := j * WN + i - WN - 1
-				for k in [v, v + 1, v + WN, v + 1, v + 1 + WN, v + WN]:
-					wst.add_index(k)
+	# One stitched water surface from the headwaters to the ocean.
 	water_mat.shader = preload("res://water.gdshader")
-	var mask_image := Image.create_from_data(N,N,false,Image.FORMAT_L8,water_mask)
-	water_mat.set_shader_parameter("coast", ImageTexture.create_from_image(mask_image))
-	water_mat.set_shader_parameter("use_coast", true)
+	water_mat.set_shader_parameter("flow_field",true)
 	water_mat.set_shader_parameter("detail", SURFACE)
 	water_mat.set_shader_parameter("cloud_map", CLOUD)
 	var water_mi := MeshInstance3D.new()
-	water_mi.mesh = wst.commit()
+	water_mi.mesh = ValleyMap.Rivers.mesh(flow_data,N,STEP)
 	water_mi.material_override = water_mat
 	water_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(water_mi)
@@ -453,13 +450,13 @@ func _build_scenery() -> void:
 			if not ValleyMap.is_clear_for_prop(px, pz, 6.8):
 				continue
 			var py := ValleyMap.sample_height(px, pz)
-			if py < 0.25:
+			if py < 0.25 or ValleyMap.river_bank(px,pz):
 				continue
 			_add_palm(Vector3(px, py - 0.16, pz), _rng.randf_range(6.0, 12.8))
 			for _ft in 4:
 				var foff := Vector2.from_angle(_rng.randf() * TAU) * _rng.randf_range(0.5, 1.8)
 				var fy := ValleyMap.sample_height(px + foff.x, pz + foff.y)
-				if fy > 0.22:
+				if fy > 0.22 and not ValleyMap.river_bank(px+foff.x,pz+foff.y):
 					_add_fern(Vector3(px + foff.x, fy - 0.04, pz + foff.y), _rng.randf_range(0.65, 1.35))
 		for _r in _rng.randi_range(3, 5):
 			var roff := Vector2.from_angle(_rng.randf() * TAU) * _rng.randf_range(0.5, 5.4)
@@ -476,7 +473,7 @@ func _build_scenery() -> void:
 			if not ValleyMap.is_clear_for_prop(tx, tz, 5.2):
 				continue
 			var ty := ValleyMap.sample_height(tx, tz)
-			if ty < 0.26 or ValleyMap.sample_normal(tx, tz).y < 0.72:
+			if ty < 0.26 or ValleyMap.river_bank(tx,tz) or ValleyMap.sample_normal(tx, tz).y < 0.72:
 				continue
 			_add_tuft(Vector3(tx, ty - 0.04, tz), _rng.randf_range(0.32, 0.85))
 		placed += 1
@@ -518,9 +515,17 @@ func _build_scenery() -> void:
 				for _gt in 6:
 					var tp: Vector2 = bp + Vector2.from_angle(_rng.randf() * TAU) * _rng.randf_range(0.4, 1.6)
 					var ty := ValleyMap.sample_height(tp.x, tp.y)
-					if ty > 0.25:
+					if ty > 0.25 and not ValleyMap.river_bank(tp.x,tp.y):
 						_add_tuft(Vector3(tp.x, ty - 0.04, tp.y), _rng.randf_range(0.28, 0.68))
 
+	# Volcanic banks along the steep upper chute, outside the driveable ford.
+	for side: float in [-1.0,1.0]:
+		for i in 10:
+			var x := -65.0 + 1.31*i + _rng.randf_range(-0.34,0.34)
+			var at := ValleyMap.Rivers.section(ValleyMap.Rivers.RUN,x)
+			var z := at.z + side * at.w * _rng.randf_range(0.90,1.19)
+			var radius := _rng.randf_range(0.68,1.52)
+			_add_rock(Vector3(x,ValleyMap.sample_height(x,z)-radius*0.14,z),radius)
 	_stones.generate_normals()
 	var rock_mat := ShaderMaterial.new()
 	rock_mat.shader = preload("res://valley_rock.gdshader")
@@ -561,7 +566,7 @@ func _build_scenery() -> void:
 		var side := Vector2(-fwd.y, fwd.x)
 		var side_pt := pt + side * 5.3
 		var sy := ValleyMap.sample_height(side_pt.x, side_pt.y)
-		if sy > -0.35:
+		if sy > -0.35 and not ValleyMap.river_bank(side_pt.x,side_pt.y):
 			posts.append(Vector3(side_pt.x, sy + 0.36, side_pt.y))
 			tips.append(Vector3(side_pt.x, sy + 0.72, side_pt.y))
 	_marker_batch(posts, Vector3(0.11, 0.80, 0.11), DARK)
@@ -714,6 +719,7 @@ func _spawn_car() -> void:
 
 	car = DriveOnVehicle3D.new()
 	car.name = "RockBouncer"
+	car.set_water_field(flow_data,Vector2i(ValleyMap.LUT_N,ValleyMap.LUT_N),Vector2.ONE*ValleyMap.LUT_SIZE)
 	car.collision_mask = 1
 	car.mass = 1848.0
 	car.inertia = Vector3(2950.0, 3550.0, 1180.0)
@@ -902,40 +908,45 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		KEY_C: view = (view + 1) % 3
 		KEY_V: view = 0 if view == 3 else 3
 		KEY_J: line.pending = true
-		KEY_R: reset_pending = true
+		KEY_R, KEY_8:
+			reset_ford = event.physical_keycode == KEY_8
+			reset_pending = true
 		KEY_L: get_tree().change_scene_to_file("res://lab.tscn")
 		KEY_ESCAPE: get_tree().quit()
 
 func _lagoon_ford(_dt: float) -> float:
-	var depth := 0.0
+	var depth := car.get_max_water_depth()
+	if depth<=0.0 and immersion<=0.0: return 0.0
 	var axles := PackedVector4Array()
-	# The native solver checks the connected-water flag per wheel.
-	car.set_water_body(WATER_Y, Vector3(0.55, 0.0, 0.18))
-	for i in [0, 2]:
+	var flow := Vector2.ZERO
+	var weight := 0.0
+	for i in [0,2]:
 		var a := car.to_global(car.get_wheel_pose(i).origin)
-		var b := car.to_global(car.get_wheel_pose(i + 1).origin)
-		var mid := (a + b) * 0.5
+		var b := car.to_global(car.get_wheel_pose(i+1).origin)
+		var mid := (a+b)*0.5
 		var d := 0.0
-		for wheel in [a,b]:
-			var x := roundi((wheel.x+ValleyMap.LUT_HALF)/ValleyMap.LUT_STEP)
-			var z := roundi((wheel.z+ValleyMap.LUT_HALF)/ValleyMap.LUT_STEP)
-			if x>=0 and z>=0 and x<ValleyMap.LUT_N and z<ValleyMap.LUT_N and water_mask[z*ValleyMap.LUT_N+x]:
-				d = maxf(d,WATER_Y-wheel.y+RB_RADIUS)
-		axles.append(Vector4(mid.x, mid.z, 0.5 * a.distance_to(b), smoothstep(0.0, 0.14, d)))
-		depth += d * 0.5
-	var v := car.linear_velocity
-	var spd := Vector2(v.x, v.z)
-	water_mat.set_shader_parameter("axles", axles)
-	water_mat.set_shader_parameter("wake", smoothstep(0.4, 5.5, spd.length()) if depth > 0.0 else 0.0)
-	water_mat.set_shader_parameter("travel", spd.normalized() if spd.length() > 0.05 else Vector2(0, -1))
-	return car.get_max_water_depth()
+		for wheel: Vector3 in [a,b]:
+			var s := car.sample_water(wheel)
+			var wet := clampf(s.y-wheel.y+RB_RADIUS,0.0,RB_RADIUS*2.0) if s.w>0 else 0.0
+			flow += Vector2(s.x,s.z)*wet
+			weight += wet
+			d = maxf(d,wet)
+		axles.append(Vector4(mid.x,mid.z,0.5*a.distance_to(b),smoothstep(0.0,0.14,d)))
+	flow /= maxf(weight,0.001)
+	current_speed = flow.length()
+	var relative := Vector2(car.linear_velocity.x,car.linear_velocity.z)-flow
+	water_mat.set_shader_parameter("axles",axles)
+	water_mat.set_shader_parameter("wake",smoothstep(0.2,4.0,relative.length()) if weight>0.0 else 0.0)
+	water_mat.set_shader_parameter("travel",relative.normalized())
+	return depth
 
 func _physics_process(dt: float) -> void:
 	if reset_pending:
 		reset_pending = false
 		line.detach()
-		var sp: Vector2 = ValleyMap.LOOP_PTS[0]
-		var np := ValleyMap._catmull_pt(0.18)
+		var sp: Vector2 = Vector2(-47.6,21) if reset_ford else ValleyMap.LOOP_PTS[0]
+		var np := sp+Vector2(0.5,1) if reset_ford else ValleyMap._catmull_pt(0.18)
+		reset_ford = false
 		var sy := ValleyMap.sample_height(sp.x, sp.y)
 		car.reset_wheels()
 		car.linear_velocity = Vector3.ZERO
@@ -944,6 +955,7 @@ func _physics_process(dt: float) -> void:
 		car.look_at(Vector3(np.x, sy + 1.02, np.y), Vector3.UP)
 		car.reset_physics_interpolation()
 		gear = 2
+		_update_camera(1.0)
 	_follow_vehicle()
 	_sync_bed()
 
@@ -986,6 +998,8 @@ func _update_camera(dt: float) -> void:
 		var tgt := car.to_global(Vector3(-0.72, -0.35, -1.55))
 		var eye := car.to_global(Vector3(-2.35, 0.05, -2.55))
 		var gy := ValleyMap.sample_height(eye.x, eye.z)+mud.soil_at(eye).y
+		var surface := car.sample_water(eye)
+		if surface.w>0: gy = maxf(gy,surface.y)
 		eye.y = maxf(eye.y, gy + 0.32)
 		cam.position = eye
 		cam.look_at(tgt, Vector3.UP)
@@ -996,6 +1010,8 @@ func _update_camera(dt: float) -> void:
 	var target_pos := body.origin + yaw * offs[view]
 	target_pos.y = maxf(target_pos.y, ValleyMap.sample_height(target_pos.x, target_pos.z) + 0.55)
 	cam.position = cam.position.lerp(target_pos, 1.0 - exp(-10.0 * dt))
+	var water_at_eye := car.sample_water(cam.position)
+	if water_at_eye.w>0: cam.position.y = maxf(cam.position.y,water_at_eye.y+0.32)
 	cam.look_at(body.origin + yaw * Vector3(0.0, 0.25, -1.6 if view == 0 else 0.0), Vector3.UP)
 
 func _process(dt: float) -> void:
@@ -1059,8 +1075,8 @@ func _process(dt: float) -> void:
 		roundi(Engine.get_frames_per_second()), psi, roundi(car.mass), max_rut * 1000.0
 	]
 	if immersion > 0.01:
-		hud.text += "  |  Ford %d cm" % roundi(immersion * 100.0)
+		hud.text += "\nTyres %d cm   Current %.1f m/s   Lift %.1f kN" % [roundi(immersion*100),current_speed,car.get_water_lift()*0.001]
 	readout.text = "%s%s  Soil %d%%  Puddle %.1f mm\nG Rain  F Fast sun  5 Dry  6 Soaked  7 Baked" % [
 		status, " 12x" if fast else "", roundi(max_wet * 100.0), max_w * 1000.0
 	]
-	stats.text = line.label()+"\nWASD Drive  Space Handbrake  Q/E Gear  T 4WD/RWD/FWD  C Camera  V Flex  F5/F9 Save/Load Ruts  R Reset  L Lab  Esc"
+	stats.text = line.label()+"    8 River ford\nWASD Drive  Space Handbrake  Q/E Gear  T 4WD/RWD/FWD  C Camera  V Flex  F5/F9 Save/Load Ruts  R Reset  L Lab  Esc"

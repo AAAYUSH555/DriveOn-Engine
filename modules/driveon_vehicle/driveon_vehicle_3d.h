@@ -54,6 +54,10 @@ class DriveOnVehicle3D : public RigidBody3D {
 	real_t rpm = 850;
 	real_t water_level = -10000;
 	Vector3 water_flow;
+	PackedVector4Array water_field;
+	Vector2i water_grid;
+	Vector2 water_scale;
+	real_t lift_n = 0;
 	real_t max_water_depth = 0;
 
 protected:
@@ -66,6 +70,9 @@ public:
 	void set_tyre_pressure(int p_index, real_t p_psi);
 	void set_drivetrain(real_t p_peak_nm, real_t p_ratio, real_t p_front_share);
 	void set_water_body(real_t p_level, Vector3 p_flow_velocity);
+	void set_water_field(const PackedVector4Array &p_samples, Vector2i p_size, Vector2 p_span);
+	Vector4 sample_water(Vector3 p_world) const;
+	real_t get_water_lift() const { return lift_n; }
 	real_t get_max_water_depth() const { return max_water_depth; }
 	void set_inputs(real_t p_throttle, real_t p_brake, real_t p_steer, real_t p_handbrake);
 	void reset_wheels();

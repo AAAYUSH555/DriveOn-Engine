@@ -151,6 +151,22 @@ const LUT_SIZE := 220.0
 const LUT_HALF := 110.0
 const LUT_STEP := 220.0 / 160.0
 const LUT_FILE := "res://valley_lut.dat"
+const Rivers = preload("res://valley_rivers.gd")
+static var water := PackedVector4Array()
+
+# Both cache paths hold the unmodified island. Carve once in memory so an
+# existing valley_lut.dat and a clean checkout produce the same channel bed.
+static func _open_channels() -> void:
+	water = Rivers.carve(_lut_h,_lut_mat,LUT_N,LUT_STEP)
+	_lut_ready = true
+
+static func river_bank(x: float,z: float) -> bool:
+	var ix := roundi((x+LUT_HALF)/LUT_STEP)
+	var iz := roundi((z+LUT_HALF)/LUT_STEP)
+	if ix<0 or iz<0 or ix>=LUT_N or iz>=LUT_N: return false
+	var s := water[iz*LUT_N+ix]
+	return s.y>0 and s.w > -0.10
+
 static var _lut_ready := false
 static var _lut_h := PackedFloat32Array()
 static var _lut_mat := PackedByteArray()
@@ -167,7 +183,7 @@ static func bake_lut() -> void:
 			_lut_mat = f.get_buffer(n_pts)
 			_lut_trail = f.get_buffer(n_pts)
 			if _lut_h.size() == n_pts and _lut_mat.size() == n_pts and _lut_trail.size() == n_pts:
-				_lut_ready = true
+				_open_channels()
 				return
 	_ensure_cache()
 	_lut_h.resize(LUT_N * LUT_N)
@@ -189,7 +205,7 @@ static func bake_lut() -> void:
 		fw.store_buffer(_lut_h.to_byte_array())
 		fw.store_buffer(_lut_mat)
 		fw.store_buffer(_lut_trail)
-	_lut_ready = true
+	_open_channels()
 
 static func make_trail_texture() -> ImageTexture:
 	bake_lut()

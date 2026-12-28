@@ -28,6 +28,8 @@ uniform float seconds = 0.0;
 uniform vec4 impacts[8];
 
 varying vec3 wp;
+uniform sampler2D river_level : filter_linear, repeat_disable;
+varying float shore_height;
 varying vec3 wnorm;
 varying vec3 soil;
 varying vec3 water;
@@ -98,6 +100,7 @@ void vertex() {
 		surf_id = 3.0;
 		patch_edge = 0.0;
 #endif
+	shore_height = wp.y - textureLod(river_level,(wp.xz/1.375+vec2(80.5))/161.0,0.0).r;
 	wnorm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
 }
 
@@ -160,7 +163,7 @@ void fragment() {
 	float bog_n = (a.b - 0.5) * 0.44 + (b.b - 0.5) * 0.24 + (grit - 0.5) * 0.14;
 	float bog_mask = (1.0 - smoothstep(0.42, 1.02, length(bog_rel) + bog_n));
 
-	float w_sand = 1.0 - smoothstep(0.10,1.02 + (a.b - 0.5) * 0.62, wp.y);
+	float w_sand = 1.0 - smoothstep(0.10,1.02 + (a.b - 0.5) * 0.62, shore_height);
 	float w_cliff = smoothstep(0.19, 0.44, 1.0 - wnorm.y + (b.b - 0.5) * 0.16);
 	// Explicit screen gradients keep the mip selection stable on blend edges.
 	vec3 gx = dFdx(wp);
@@ -224,7 +227,7 @@ void fragment() {
 	vec3 mud_col = mix(vec3(0.155, 0.092, 0.044), vec3(0.042, 0.024, 0.012), clamp(0.22 + 0.78 * mud_wet, 0.0, 1.0));
 	mud_col *= (0.76 + 0.38 * clod + 0.22 * grit);
 
-	float wet_shore = 1.0 - smoothstep(-0.08, 0.30 + (a.b - 0.5) * 0.16, wp.y);
+	float wet_shore = 1.0 - smoothstep(-0.08, 0.30 + (a.b - 0.5) * 0.16, shore_height);
 	float wet = max(wet_shore, max(mud_wet * 0.92, rain * 0.62));
 
 	vec3 base_col = mix(grass_col, sand_col, w_sand);
@@ -244,7 +247,7 @@ void fragment() {
 	nrm = mix(nrm, c_nrm, w_cliff);
 
 	// Submerged lagoon floor tint
-	float under = 1.0 - smoothstep(-0.26, 0.02, wp.y);
+	float under = 1.0 - smoothstep(-0.26, 0.02, shore_height);
 	base_col = mix(base_col, mix(vec3(0.07, 0.20, 0.16), vec3(0.28, 0.33, 0.20), clod), under * 0.62);
 
 	ALBEDO = base_col * (0.86 + 0.22 * mottle + ridge * 0.22) * (1.0 - wet * 0.30 - rut * 0.24);

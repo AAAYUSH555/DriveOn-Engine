@@ -2,6 +2,16 @@
 
 Run `Play-Tropical-Valley.cmd` from the DriveOn Engine directory with a current DriveOn editor build. The prototype uses the native DriveOn vehicle and ground modules.
 
+## Cross the river
+
+Press **8** to reset the 4×4 facing the river below the western ridge. Drive straight across with **W**. **R** returns to the normal start. You can also reach the crossing on the sandy descent after the ridge. The smaller creek drains into the lagoon farther north.
+
+The HUD shows maximum tyre immersion, current speed at the submerged wheels and total upward force. Shallow water leaves grip on the bed. Deeper water unloads the suspension. The open-cage crawler displaces less than its own weight even when fully submerged.
+
+The terrain, water mesh and current grid use the same survey points. Channel width, depth, fall and distance from the bank set the steady current. Wheel and chassis forces are calculated independently at eight locations. This approximates displaced volume and drag. It does not simulate flood routing, dynamically changing river levels, individual vortices around rocks or water entering a cabin. Mud puddles keep their own flow model.
+
+Use `check_rivers.gd` with the headless flags below for the channel, crossing and submerged force checks.
+
 ## Try a recovery
 
 Follow the trail to the inland mud hollow, around X 18, Z -30. Use **6** for saturated soil. Stop with the nose or tail pointing toward a substantial boulder or palm. Keep an unobstructed path to the anchor.

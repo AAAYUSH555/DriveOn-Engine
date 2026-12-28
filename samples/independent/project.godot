@@ -1,0 +1,11 @@
+config_version=5
+
+[application]
+config/name="DriveOn Core Check"
+
+[physics]
+common/physics_ticks_per_second=120
+3d/physics_engine="Jolt Physics"
+
+[rendering]
+renderer/rendering_method="mobile"

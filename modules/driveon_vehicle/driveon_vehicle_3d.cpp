@@ -22,6 +22,47 @@ void DriveOnVehicle3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_wheel_pose", "index"), &DriveOnVehicle3D::get_wheel_pose);
 	ClassDB::bind_method(D_METHOD("get_wheel_state", "index"), &DriveOnVehicle3D::get_wheel_state);
 	ClassDB::bind_method(D_METHOD("get_engine_rpm"), &DriveOnVehicle3D::get_engine_rpm);
+	ClassDB::bind_method(D_METHOD("set_wheel_mount", "index", "value"), &DriveOnVehicle3D::set_wheel_mount);
+	ClassDB::bind_method(D_METHOD("get_wheel_mount", "index"), &DriveOnVehicle3D::get_wheel_mount);
+	ClassDB::bind_method(D_METHOD("set_wheel_radius", "index", "value"), &DriveOnVehicle3D::set_wheel_radius);
+	ClassDB::bind_method(D_METHOD("get_wheel_radius", "index"), &DriveOnVehicle3D::get_wheel_radius);
+	ClassDB::bind_method(D_METHOD("set_wheel_inertia", "index", "value"), &DriveOnVehicle3D::set_wheel_inertia);
+	ClassDB::bind_method(D_METHOD("get_wheel_inertia", "index"), &DriveOnVehicle3D::get_wheel_inertia);
+	ClassDB::bind_method(D_METHOD("set_rest_length", "index", "value"), &DriveOnVehicle3D::set_rest_length);
+	ClassDB::bind_method(D_METHOD("get_rest_length", "index"), &DriveOnVehicle3D::get_rest_length);
+	ClassDB::bind_method(D_METHOD("set_travel_fraction", "index", "value"), &DriveOnVehicle3D::set_travel_fraction);
+	ClassDB::bind_method(D_METHOD("get_travel_fraction", "index"), &DriveOnVehicle3D::get_travel_fraction);
+	ClassDB::bind_method(D_METHOD("set_spring_rate", "index", "value"), &DriveOnVehicle3D::set_spring_rate);
+	ClassDB::bind_method(D_METHOD("get_spring_rate", "index"), &DriveOnVehicle3D::get_spring_rate);
+	ClassDB::bind_method(D_METHOD("set_damper_rate", "index", "value"), &DriveOnVehicle3D::set_damper_rate);
+	ClassDB::bind_method(D_METHOD("get_damper_rate", "index"), &DriveOnVehicle3D::get_damper_rate);
+	ClassDB::bind_method(D_METHOD("get_tyre_pressure", "index"), &DriveOnVehicle3D::get_tyre_pressure);
+	ClassDB::bind_method(D_METHOD("set_peak_torque_nm", "value"), &DriveOnVehicle3D::set_peak_torque_nm);
+	ClassDB::bind_method(D_METHOD("get_peak_torque_nm"), &DriveOnVehicle3D::get_peak_torque_nm);
+	ClassDB::bind_method(D_METHOD("set_gear_reduction", "value"), &DriveOnVehicle3D::set_gear_reduction);
+	ClassDB::bind_method(D_METHOD("get_gear_reduction"), &DriveOnVehicle3D::get_gear_reduction);
+	ClassDB::bind_method(D_METHOD("set_front_torque_share", "value"), &DriveOnVehicle3D::set_front_torque_share);
+	ClassDB::bind_method(D_METHOD("get_front_torque_share"), &DriveOnVehicle3D::get_front_torque_share);
+
+	ADD_GROUP("Drivetrain", "");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "peak_torque_nm", PROPERTY_HINT_RANGE, "0,2500,1,or_greater,suffix:Nm"), "set_peak_torque_nm", "get_peak_torque_nm");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "gear_reduction", PROPERTY_HINT_RANGE, "-80,80,0.01"), "set_gear_reduction", "get_gear_reduction");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "front_torque_share", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_front_torque_share", "get_front_torque_share");
+
+	const char *prefixes[] = { "front_left_", "front_right_", "rear_left_", "rear_right_" };
+	const char *labels[] = { "Front Left", "Front Right", "Rear Left", "Rear Right" };
+	for (int i = 0; i < 4; ++i) {
+		const String prefix = prefixes[i];
+		ADD_GROUP(labels[i], prefix);
+		ADD_PROPERTYI(PropertyInfo(Variant::VECTOR3, prefix + "wheel_mount", PROPERTY_HINT_NONE, "suffix:m"), "set_wheel_mount", "get_wheel_mount", i);
+		ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, prefix + "wheel_radius", PROPERTY_HINT_RANGE, "0.05,2,0.001,or_greater,suffix:m"), "set_wheel_radius", "get_wheel_radius", i);
+		ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, prefix + "wheel_inertia", PROPERTY_HINT_RANGE, "0.05,50,0.01,or_greater"), "set_wheel_inertia", "get_wheel_inertia", i);
+		ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, prefix + "rest_length", PROPERTY_HINT_RANGE, "0.001,2,0.001,or_greater,suffix:m"), "set_rest_length", "get_rest_length", i);
+		ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, prefix + "travel_fraction", PROPERTY_HINT_RANGE, "0.001,1,0.001"), "set_travel_fraction", "get_travel_fraction", i);
+		ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, prefix + "spring_rate", PROPERTY_HINT_RANGE, "1,150000,1,or_greater,suffix:N/m"), "set_spring_rate", "get_spring_rate", i);
+		ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, prefix + "damper_rate", PROPERTY_HINT_RANGE, "0,30000,1,or_greater"), "set_damper_rate", "get_damper_rate", i);
+		ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, prefix + "tyre_pressure", PROPERTY_HINT_RANGE, "10,55,0.5,suffix:PSI"), "set_tyre_pressure", "get_tyre_pressure", i);
+	}
 }
 
 DriveOnVehicle3D::DriveOnVehicle3D() {
@@ -46,6 +87,90 @@ void DriveOnVehicle3D::setup_wheel(int p_index, Vector3 p_mount, real_t p_radius
 	w.damping = p_damping;
 	w.support = ObjectID();
 	w.length = w.rest;
+}
+
+// Inspector edits and direct scene setup share validation. Store travel as a
+// fraction of rest length so either property can be restored first on load.
+void DriveOnVehicle3D::set_wheel_mount(int p_index, Vector3 p_value) {
+	ERR_FAIL_INDEX(p_index, 4);
+	const Wheel &w = wheels[p_index];
+	setup_wheel(p_index, p_value, w.radius, w.inertia, w.rest, w.travel, w.rate, w.damping);
+}
+
+Vector3 DriveOnVehicle3D::get_wheel_mount(int p_index) const {
+	ERR_FAIL_INDEX_V(p_index, 4, Vector3());
+	return wheels[p_index].mount;
+}
+
+void DriveOnVehicle3D::set_wheel_radius(int p_index, real_t p_value) {
+	ERR_FAIL_INDEX(p_index, 4);
+	const Wheel &w = wheels[p_index];
+	setup_wheel(p_index, w.mount, p_value, w.inertia, w.rest, w.travel, w.rate, w.damping);
+}
+
+real_t DriveOnVehicle3D::get_wheel_radius(int p_index) const {
+	ERR_FAIL_INDEX_V(p_index, 4, 0);
+	return wheels[p_index].radius;
+}
+
+void DriveOnVehicle3D::set_wheel_inertia(int p_index, real_t p_value) {
+	ERR_FAIL_INDEX(p_index, 4);
+	const Wheel &w = wheels[p_index];
+	setup_wheel(p_index, w.mount, w.radius, p_value, w.rest, w.travel, w.rate, w.damping);
+}
+
+real_t DriveOnVehicle3D::get_wheel_inertia(int p_index) const {
+	ERR_FAIL_INDEX_V(p_index, 4, 0);
+	return wheels[p_index].inertia;
+}
+
+void DriveOnVehicle3D::set_rest_length(int p_index, real_t p_value) {
+	ERR_FAIL_INDEX(p_index, 4);
+	const Wheel &w = wheels[p_index];
+	setup_wheel(p_index, w.mount, w.radius, w.inertia, p_value, p_value * (w.travel / w.rest), w.rate, w.damping);
+}
+
+real_t DriveOnVehicle3D::get_rest_length(int p_index) const {
+	ERR_FAIL_INDEX_V(p_index, 4, 0);
+	return wheels[p_index].rest;
+}
+
+void DriveOnVehicle3D::set_travel_fraction(int p_index, real_t p_value) {
+	ERR_FAIL_INDEX(p_index, 4);
+	const Wheel &w = wheels[p_index];
+	setup_wheel(p_index, w.mount, w.radius, w.inertia, w.rest, p_value * w.rest, w.rate, w.damping);
+}
+
+real_t DriveOnVehicle3D::get_travel_fraction(int p_index) const {
+	ERR_FAIL_INDEX_V(p_index, 4, 0);
+	return wheels[p_index].travel / wheels[p_index].rest;
+}
+
+void DriveOnVehicle3D::set_spring_rate(int p_index, real_t p_value) {
+	ERR_FAIL_INDEX(p_index, 4);
+	const Wheel &w = wheels[p_index];
+	setup_wheel(p_index, w.mount, w.radius, w.inertia, w.rest, w.travel, p_value, w.damping);
+}
+
+real_t DriveOnVehicle3D::get_spring_rate(int p_index) const {
+	ERR_FAIL_INDEX_V(p_index, 4, 0);
+	return wheels[p_index].rate;
+}
+
+void DriveOnVehicle3D::set_damper_rate(int p_index, real_t p_value) {
+	ERR_FAIL_INDEX(p_index, 4);
+	const Wheel &w = wheels[p_index];
+	setup_wheel(p_index, w.mount, w.radius, w.inertia, w.rest, w.travel, w.rate, p_value);
+}
+
+real_t DriveOnVehicle3D::get_damper_rate(int p_index) const {
+	ERR_FAIL_INDEX_V(p_index, 4, 0);
+	return wheels[p_index].damping;
+}
+
+real_t DriveOnVehicle3D::get_tyre_pressure(int p_index) const {
+	ERR_FAIL_INDEX_V(p_index, 4, 0);
+	return wheels[p_index].psi;
 }
 
 void DriveOnVehicle3D::set_tyre_pressure(int p_index, real_t p_psi) {

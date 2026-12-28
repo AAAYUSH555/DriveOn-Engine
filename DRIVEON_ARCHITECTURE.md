@@ -27,9 +27,15 @@ The [check](samples/independent/verify.gd) starts with a blank scene. It exercis
 - The fully submerged default vehicle produced 10,614 N lift and 1.04 m/s downstream velocity after 48 ticks without wheel contact. Displacement is approximated from tyre size and a fixed body volume. Different hulls need their own displacement profiles.
 - The editor could create both nodes. Only the ground exposed a custom saved setting, surface_profiles. Packing a vehicle set to 22 PSI and instantiating it restored 34 PSI. Wheel and drivetrain tuning therefore depended on startup scripts.
 
+## Vehicle tuning in the Inspector
+
+In the rebuilt editor, add a **DriveOnVehicle3D** and a **CollisionShape3D** child. Set the body mass, then expand **Drivetrain** and the four corner groups. Mounts are in body-local metres with negative Z forward. The suspension travel setting is the fraction of rest length available for compression. For 0.30 m of travel with 0.50 m rest length, enter 0.60. Positive gear reduction drives forward, zero is neutral and negative reverses. Front torque share runs from zero for rear drive to one for front drive.
+
+Save the vehicle branch as a scene to reuse it. The Inspector and the existing setup methods edit the same native state. The independent check saves and reloads all 35 tuning properties, then checks the actual physics wheel poses and pressures. Inputs, current wheel speed and working suspension compression stay transient. The lab's runtime scripts still set their own tuning. Existing scenes with no saved properties use the original defaults.
+
 ## Engineering priorities
 
-1. Preserve wheel and drivetrain setup through scene saves. Keep transient wheel spin, forces and runtime inputs out of saved tuning.
+1. Extend the new saved wheel setup with editor mount and suspension previews. Confirm generated C# wrappers after a full managed build.
 2. Give a new project a reusable ground resource and preview, then a shared water field with an explicit world transform. Replace the Valley shader's fixed 161-sample, 220 m assumptions before scaling to other worlds.
 3. Separate the winch from the Valley height sampler and make vehicle displacement configurable. Keep route layout and art in the project.
 4. Measure optimized builds before changing rendering. Validate a standalone desktop template first, then Android on a device. The editor's headless and GPU results do not prove export support.

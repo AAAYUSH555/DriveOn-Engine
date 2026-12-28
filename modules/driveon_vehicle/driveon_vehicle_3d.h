@@ -69,6 +69,27 @@ public:
 	void setup_wheel(int p_index, Vector3 p_mount, real_t p_radius, real_t p_inertia, real_t p_rest, real_t p_travel, real_t p_spring, real_t p_damping);
 	void set_tyre_pressure(int p_index, real_t p_psi);
 	void set_drivetrain(real_t p_peak_nm, real_t p_ratio, real_t p_front_share);
+	void set_wheel_mount(int p_index, Vector3 p_value);
+	Vector3 get_wheel_mount(int p_index) const;
+	void set_wheel_radius(int p_index, real_t p_value);
+	real_t get_wheel_radius(int p_index) const;
+	void set_wheel_inertia(int p_index, real_t p_value);
+	real_t get_wheel_inertia(int p_index) const;
+	void set_rest_length(int p_index, real_t p_value);
+	real_t get_rest_length(int p_index) const;
+	void set_travel_fraction(int p_index, real_t p_value);
+	real_t get_travel_fraction(int p_index) const;
+	void set_spring_rate(int p_index, real_t p_value);
+	real_t get_spring_rate(int p_index) const;
+	void set_damper_rate(int p_index, real_t p_value);
+	real_t get_damper_rate(int p_index) const;
+	real_t get_tyre_pressure(int p_index) const;
+	void set_peak_torque_nm(real_t p_value) { set_drivetrain(p_value, reduction, front_share); }
+	real_t get_peak_torque_nm() const { return peak_torque; }
+	void set_gear_reduction(real_t p_value) { set_drivetrain(peak_torque, p_value, front_share); }
+	real_t get_gear_reduction() const { return reduction; }
+	void set_front_torque_share(real_t p_value) { set_drivetrain(peak_torque, reduction, p_value); }
+	real_t get_front_torque_share() const { return front_share; }
 	void set_water_body(real_t p_level, Vector3 p_flow_velocity);
 	void set_water_field(const PackedVector4Array &p_samples, Vector2i p_size, Vector2 p_span);
 	Vector4 sample_water(Vector3 p_world) const;

@@ -9,7 +9,7 @@ The fork registers two scene classes in [register_types.cpp](modules/driveon_veh
 | Water | The vehicle samples a uniform body or a centred, axis-aligned grid. It calculates wheel and body lift and drag without tyre contact. | River carving, the flow grid, water surface rendering, shoreline and wakes. A vehicle currently needs its own field assignment. |
 | Recovery and plants | Godot collision and force APIs are available. | Anchor selection and line rendering use recovery_line.gd. Vegetation placement, bending and damage use the lab scene and shaders. |
 | Profiling and LOD | Native counters, chunk prefetch and contact sampling tiers. | The scene supplies the driveon_player group for distance tiers. The adaptive display mesh lives in ground_detail.gd. |
-| Deployment | The local build produces a Windows .NET editor with the native module. | Windows and Android export templates containing the module still need build and launch checks. |
+| Deployment | Custom Windows .NET editor, Windows `template_release` (GDScript & C# verified), and `arm64-v8a` Android `monoRelease` template APK (exported/signed/verified, untested on device). | `optimize=speed` templates, Android debug/Gradle source templates, C# Android export, and physical phone launch test remain pending. |
 
 ## Reproduce in an independent project
 
@@ -100,19 +100,23 @@ Built cleanly with `platform=windows target=template_release arch=x86_64 use_min
 - **C# standalone export** (`CsExportCheck.sln` + `CsExportCheck.csproj` targeting `net8.0`, `data_CsExportCheck_windows_x86_64/` generated cleanly, run from `out/` with no editor): **PASS** (`CS_EXPORT_RUNTIME ok=True is_editor=False psi=22 lift=0`).
 - **C# export tip:** include a `.sln` alongside `.csproj`, and in `NuGet.Config` use `<packageSourceMapping>` to map `Godot.*` to `bin/GodotSharp/Tools/nupkgs` and `*` to `nuget.org` so `dotnet publish -r win-x64` can fetch the .NET runtime pack while keeping DriveOn's custom `GodotSharp`.
 
-### Android export template audit (not yet built)
-Checked against [platform/android/detect.py](platform/android/detect.py) and [platform/android/java/app/config.gradle](platform/android/java/app/config.gradle) (`minSdk 24`, `compileSdk 36`, `targetSdk 36`, `buildTools 36.1.0`, `ndkVersion 29.0.14206865`, AGP `8.6.1`):
-- **Already installed:** `C:\Users\Ayush\Android\sdk` (`build-tools/34.0.0`, `platforms/android-34`, `cmdline-tools/latest`, `platform-tools`, `licenses`), OpenJDK `21.0.10` (`JAVA_HOME` set), `adb 37.0.1`, `.android/debug.keystore`, `.gradle`, `.NET 8.0.428` / `9.0.321`, `84 GB` free on `C:`. (`C:\Users\Ayush\AndroidSDK` is an older partial copy without `platforms`.)
-- **Still missing to build custom Android templates:**
-  1. `ANDROID_HOME` / `ANDROID_SDK_ROOT` env vars are unset (point to `C:\Users\Ayush\Android\sdk`).
-  2. `ndk;29.0.14206865`
-  3. `platforms;android-36` and `build-tools;36.1.0`
-- Build with `-j1` or `-j2` (`i3-1305U`, `7.7 GB` RAM).
+### Android export template (`arm64-v8a`, `monoRelease`, built & export-verified)
+Installed Android SDK packages into `C:\Users\Ayush\Android\sdk` (`ndk;29.0.14206865`, `platforms;android-36`, `build-tools;36.1.0`) plus Swappy frame pacing (`thirdparty/swappy-frame-pacing/`), compiled native `arm64-v8a` libs with `scu_build=yes`, `optimize=none`, `module_mono_enabled=yes`, `swappy=yes`, `extra_suffix=driveon`, `-j2`, and packaged via Gradle `8.11.1` (`:app:assembleMonoRelease -Pexport_edition=mono -Pexport_enabled_abis=arm64-v8a -x :lib:compileGodotNativeLibsTemplateReleaseArm64 --no-daemon --no-watch-fs --max-workers=1`, `2m 13s`, `GRADLE_EXIT=0`, avoiding the parallel Windows transform-cache `AccessDeniedException`):
+- Native libs: `platform/android/java/lib/libs/release/arm64-v8a/libgodot_android.so` (`132,861,960 B`) and `libc++_shared.so` (`9,290,184 B` unstripped / `1,374,336 B` stripped in APK).
+- Custom template APK: `bin/android_monoRelease.apk` (`42,491,270 B` / `40.5 MiB`, unsigned/unaligned per Godot prebuilt template convention; contains `classes.dex`, compressed `lib/arm64-v8a/libgodot_android.so` + `libc++_shared.so`).
+- **Self-contained editor settings note:** because `bin/_sc_` is present, DriveOn Engine reads `bin/editor_data/editor_settings-4.7.tres` (not `%APPDATA%\Godot\`). Updated `export/android/android_sdk_path` there from a stale placeholder to `C:/Users/Ayush/Android/sdk`.
+- **GDScript standalone APK export** (`android_export_test`, `use_gradle_build=false`, `architectures/arm64-v8a=true`, `textures/vram_compression/import_etc2_astc=true`, debug keystore): **EXPORT/VERIFY PASS** (`EXPORT_EXIT=0`, `42,512,431 B` / `40.5 MiB`):
+  - `apksigner verify --verbose`: **Verifies** (v2 & v3 schemes, `APKSIGNER_EXIT=0`).
+  - `zipalign -c 4`: **PASS** (`ZIPALIGN_EXIT=0`).
+  - `aapt2 dump badging`: **PASS** (`AAPT2_EXIT=0`, `com.driveon.enginecheck`, `minSdkVersion 24`, `targetSdkVersion 36`, `compileSdkVersion 36`).
+  - Verified native module symbols inside exported APK `lib/arm64-v8a/libgodot_android.so`: `DriveOnVehicle3D`, `DriveOnMud3D`, `DriveOnWaterField`, `DriveOnGroundConfig`, `DriveOnGridResource` all present.
+  - **On-device launch NOT verified:** `adb devices` showed no connected phone.
 
 ## Remaining gaps
 
-1. **Production optimization:** both the editor and `template_release` binaries currently use `optimize=none` (`137 MB` template); an `optimize=speed` release template is still pending for final shipped performance and size.
-2. **Android export templates & device testing** (`arm64-v8a`, Vulkan Mobile on hardware) are still unbuilt and untested.
-3. **GPU visual test `check_tread.gd`** requires a rendering window (`frame_post_draw`) and was not run in this headless batch.
-4. **Editor preview scope:** `DriveOnWheelGizmo` draws wheel mounts, radii, rest length, and travel; `DriveOnGroundConfig` / `DriveOnWaterField` do not yet have viewport gizmos or Terrain3D adapters.
-5. **Water & valley assumptions:** `vehicle_lab/valley.gdshader` still expects its own baked `161×161 / 220 m` island layout; fresh projects supply their own visual mesh and shader.
+1. **Production optimization:** editor, Windows `template_release` (`137 MB`), and Android `arm64-v8a` `monoRelease` (`132.9 MB` uncompressed `.so`) all currently use `optimize=none`; `optimize=speed` release templates are still pending for shipped performance and size.
+2. **Android device & variant coverage:** physical `arm64-v8a` Vulkan Mobile launch test (no `adb` device connected yet), C# Android export (no .NET Android workload installed; editor also logs `.NET Sdk not found` mismatch warning on plugin enable), `template_debug`, and Gradle `android_source.zip` templates remain untested/unbuilt.
+3. **Minor test-export warnings:** headless Android test export had no project icon (`themed_icon` `aapt2` warning), and Godot's manifest patcher writes string `"false"` for `android.hardware.vulkan.{level,version}` `android:required` (accepted by `aapt2`, flagged by legacy `aapt`).
+4. **GPU visual test `check_tread.gd`** requires a rendering window (`frame_post_draw`) and was not run in this headless batch.
+5. **Editor preview scope:** `DriveOnWheelGizmo` draws wheel mounts, radii, rest length, and travel; `DriveOnGroundConfig` / `DriveOnWaterField` do not yet have viewport gizmos or Terrain3D adapters.
+6. **Water & valley assumptions:** `vehicle_lab/valley.gdshader` still expects its own baked `161×161 / 220 m` island layout; fresh projects supply their own visual mesh and shader.

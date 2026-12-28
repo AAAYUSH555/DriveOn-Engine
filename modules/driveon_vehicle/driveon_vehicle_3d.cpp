@@ -49,6 +49,29 @@ void DriveOnVehicle3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "gear_reduction", PROPERTY_HINT_RANGE, "-80,80,0.01"), "set_gear_reduction", "get_gear_reduction");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "front_torque_share", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_front_torque_share", "get_front_torque_share");
 
+	ClassDB::bind_method(D_METHOD("set_front_diff_locked", "value"), &DriveOnVehicle3D::set_front_diff_locked);
+	ClassDB::bind_method(D_METHOD("get_front_diff_locked"), &DriveOnVehicle3D::get_front_diff_locked);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "front_diff_locked"), "set_front_diff_locked", "get_front_diff_locked");
+	ClassDB::bind_method(D_METHOD("set_rear_diff_locked", "value"), &DriveOnVehicle3D::set_rear_diff_locked);
+	ClassDB::bind_method(D_METHOD("get_rear_diff_locked"), &DriveOnVehicle3D::get_rear_diff_locked);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "rear_diff_locked"), "set_rear_diff_locked", "get_rear_diff_locked");
+	ClassDB::bind_method(D_METHOD("set_center_diff_locked", "value"), &DriveOnVehicle3D::set_center_diff_locked);
+	ClassDB::bind_method(D_METHOD("get_center_diff_locked"), &DriveOnVehicle3D::get_center_diff_locked);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "center_diff_locked"), "set_center_diff_locked", "get_center_diff_locked");
+	ClassDB::bind_method(D_METHOD("set_low_range_enabled", "value"), &DriveOnVehicle3D::set_low_range_enabled);
+	ClassDB::bind_method(D_METHOD("get_low_range_enabled"), &DriveOnVehicle3D::get_low_range_enabled);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "low_range_enabled"), "set_low_range_enabled", "get_low_range_enabled");
+	ClassDB::bind_method(D_METHOD("set_low_range_multiplier", "value"), &DriveOnVehicle3D::set_low_range_multiplier);
+	ClassDB::bind_method(D_METHOD("get_low_range_multiplier"), &DriveOnVehicle3D::get_low_range_multiplier);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "low_range_multiplier", PROPERTY_HINT_RANGE, "1,10,0.01"), "set_low_range_multiplier", "get_low_range_multiplier");
+	ADD_GROUP("Water", "");
+	ClassDB::bind_method(D_METHOD("set_hull_displacement_m3", "value"), &DriveOnVehicle3D::set_hull_displacement_m3);
+	ClassDB::bind_method(D_METHOD("get_hull_displacement_m3"), &DriveOnVehicle3D::get_hull_displacement_m3);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "hull_displacement_m3", PROPERTY_HINT_RANGE, "0,20,0.001,or_greater,suffix:m³"), "set_hull_displacement_m3", "get_hull_displacement_m3");
+	ClassDB::bind_method(D_METHOD("set_water_resource", "value"), &DriveOnVehicle3D::set_water_resource);
+	ClassDB::bind_method(D_METHOD("get_water_resource"), &DriveOnVehicle3D::get_water_resource);
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "water_resource", PROPERTY_HINT_RESOURCE_TYPE, "DriveOnWaterField"), "set_water_resource", "get_water_resource");
+
 	const char *prefixes[] = { "front_left_", "front_right_", "rear_left_", "rear_right_" };
 	const char *labels[] = { "Front Left", "Front Right", "Rear Left", "Rear Right" };
 	for (int i = 0; i < 4; ++i) {
@@ -87,6 +110,11 @@ void DriveOnVehicle3D::setup_wheel(int p_index, Vector3 p_mount, real_t p_radius
 	w.damping = p_damping;
 	w.support = ObjectID();
 	w.length = w.rest;
+#ifdef TOOLS_ENABLED
+	if (Engine::get_singleton()->is_editor_hint()) {
+		update_gizmos();
+	}
+#endif
 }
 
 // Inspector edits and direct scene setup share validation. Store travel as a
@@ -188,42 +216,77 @@ void DriveOnVehicle3D::set_drivetrain(real_t p_peak_nm, real_t p_ratio, real_t p
 
 void DriveOnVehicle3D::set_water_body(real_t p_level, Vector3 p_flow_velocity) {
 	ERR_FAIL_COND(!Math::is_finite(p_level) || !p_flow_velocity.is_finite());
-	water_field.clear();
+	water_resource.unref();
 	water_level = p_level;
 	water_flow = p_flow_velocity;
 }
 
-// X/Z = horizontal current (m/s), Y = surface elevation, W = signed bed depth.
-// Match the diagonal used by the valley water mesh. No script calls, lookups
-// into the live terrain or allocations are required during a physics step.
+void DriveOnVehicle3D::set_water_resource(const Ref<DriveOnWaterField> &p_field) {
+	water_level = -10000;
+	water_flow = Vector3();
+	water_resource = p_field;
+}
+
 void DriveOnVehicle3D::set_water_field(const PackedVector4Array &p_samples, Vector2i p_size, Vector2 p_span) {
 	ERR_FAIL_COND(p_size.x < 2 || p_size.y < 2 || int64_t(p_size.x) * p_size.y != p_samples.size());
 	ERR_FAIL_COND(!p_span.is_finite() || p_span.x < 1 || p_span.y < 1);
-	for (const Vector4 &s : p_samples) {
-		ERR_FAIL_COND(!s.is_finite());
+	Ref<DriveOnWaterField> field;
+	field.instantiate();
+	field->set_grid_size(p_size);
+	field->set_world_size(p_span);
+	field->set_samples(p_samples);
+	if (field->is_complete()) {
+		set_water_resource(field);
 	}
-	water_grid = p_size;
-	water_scale = Vector2(p_size.x - 1, p_size.y - 1) / p_span;
-	water_field = p_samples;
 }
 
 Vector4 DriveOnVehicle3D::sample_water(Vector3 p_world) const {
-	if (water_field.is_empty()) {
-		return Vector4(water_flow.x, water_level, water_flow.z, water_level > -9000 ? 1 : -1);
+	if (water_resource.is_valid()) {
+		return water_resource->sample_water(p_world);
 	}
-	const real_t x = p_world.x * water_scale.x + (water_grid.x - 1) * 0.5;
-	const real_t z = p_world.z * water_scale.y + (water_grid.y - 1) * 0.5;
-	if (!(x >= 0 && z >= 0 && x < water_grid.x - 1 && z < water_grid.y - 1)) {
-		return Vector4(0, -10000, 0, -1);
+	return Vector4(water_flow.x, water_level, water_flow.z, water_level > -9000 ? 1 : -1);
+}
+
+void DriveOnVehicle3D::set_low_range_multiplier(real_t p_value) {
+	ERR_FAIL_COND(!Math::is_finite(p_value) || p_value < 1 || p_value > 10);
+	low_range_multiplier = p_value;
+}
+
+void DriveOnVehicle3D::set_hull_displacement_m3(real_t p_value) {
+	ERR_FAIL_COND(!Math::is_finite(p_value) || p_value < 0);
+	hull_displacement_m3 = p_value;
+}
+
+// Apply the reaction impulses after road and brake impulses. Each spool
+// conserves angular momentum even with unequal left/right wheel inertias.
+// An open axle's carrier rotates at the arithmetic mean of its shafts.
+void DriveOnVehicle3D::solve_locks(real_t p_dt) {
+	const real_t before[] = { wheels[0].omega, wheels[1].omega, wheels[2].omega, wheels[3].omega };
+	const bool locked[] = { front_diff_locked, rear_diff_locked };
+	real_t inverse[2];
+	for (int a = 0; a < 2; ++a) {
+		Wheel &l = wheels[2 * a];
+		Wheel &r = wheels[2 * a + 1];
+		if (locked[a]) {
+			inverse[a] = 1 / (l.inertia + r.inertia);
+			const real_t common_speed = (l.omega * l.inertia + r.omega * r.inertia) * inverse[a];
+			l.omega = r.omega = common_speed;
+		} else {
+			inverse[a] = 0.25 * (1 / l.inertia + 1 / r.inertia);
+		}
 	}
-	const int row = water_grid.x;
-	const int i = int(z) * row + int(x);
-	const real_t u = x - int(x), v = z - int(z);
-	const Vector4 *p = water_field.ptr() + i;
-	if (u + v <= 1) {
-		return p[0] * (1 - u - v) + p[1] * u + p[row] * v;
+	if (center_diff_locked) {
+		const real_t mismatch = (wheels[2].omega + wheels[3].omega - wheels[0].omega - wheels[1].omega) * 0.5;
+		const real_t impulse = mismatch / (inverse[0] + inverse[1]);
+		for (int i = 0; i < 4; ++i) {
+			const int a = i / 2;
+			wheels[i].omega += (a == 0 ? impulse : -impulse) * (locked[a] ? inverse[a] : 0.5 / wheels[i].inertia);
+		}
 	}
-	return p[row + 1] * (u + v - 1) + p[1] * (1 - v) + p[row] * (1 - u);
+	for (int i = 0; i < 4; ++i) {
+		Wheel &w = wheels[i];
+		w.torque += (w.omega - before[i]) * w.inertia / p_dt;
+	}
 }
 
 void DriveOnVehicle3D::set_inputs(real_t p_throttle, real_t p_brake, real_t p_steer, real_t p_handbrake) {
@@ -329,10 +392,11 @@ void DriveOnVehicle3D::_body_state_changed(PhysicsDirectBodyState3D *p_state) {
 	// Signed overall gear ratio, with an idle clutch and soft rev limiter.
 	const real_t front_speed = (wheels[0].omega + wheels[1].omega) * 0.5;
 	const real_t rear_speed = (wheels[2].omega + wheels[3].omega) * 0.5;
-	const real_t shaft_speed = (front_speed * front_share + rear_speed * (1 - front_share)) * reduction;
+	const real_t ratio = reduction * (low_range_enabled ? low_range_multiplier : 1);
+	const real_t shaft_speed = (front_speed * front_share + rear_speed * (1 - front_share)) * ratio;
 	rpm = MAX(850, Math::abs(shaft_speed) * 60 / Math::TAU);
 	const real_t curve = CLAMP(0.7 + (rpm - 850) / 7200, 0, 1) * CLAMP((5600 - rpm) / 1050, 0, 1);
-	const real_t drive = peak_torque * curve * throttle * reduction * 0.88;
+	const real_t drive = peak_torque * curve * throttle * ratio * 0.88;
 	rack = approach(rack, steering * 0.56, 1.6 * dt);
 	const real_t wheelbase = Math::abs(wheels[2].mount.z - wheels[0].mount.z);
 	const real_t turn = Math::tan(rack);
@@ -529,7 +593,7 @@ void DriveOnVehicle3D::_body_state_changed(PhysicsDirectBodyState3D *p_state) {
 		}
 		// Water continues supporting the rig between contacts and over deep pools.
 		// Use separate tyre and sprung mass samples for asymmetric entry and roll.
-		if (!water_field.is_empty() || water_level > -9000) {
+		if (water_resource.is_valid() || water_level > -9000) {
 			auto displace = [&](const Vector3 &center, real_t radius, bool tyre) {
 				const Vector4 water = sample_water(center);
 				if (water.w <= 0 || center.y - radius >= water.y) {
@@ -539,7 +603,7 @@ void DriveOnVehicle3D::_body_state_changed(PhysicsDirectBodyState3D *p_state) {
 				const real_t t = depth / (2 * radius);
 				// Smooth circular-section approximation for the sealed tyre.
 				const real_t fill = tyre ? t * t * (3 - 2 * t) : t;
-				const real_t volume = tyre ? 1.34 * radius * radius * radius : 0.185;
+				const real_t volume = tyre ? 1.34 * radius * radius * radius : hull_displacement_m3 * 0.25;
 				const real_t area = tyre ? 1.60 * radius * radius : 0.48;
 				if (tyre) {
 					w.immersion = MAX(w.immersion, depth);
@@ -565,6 +629,11 @@ void DriveOnVehicle3D::_body_state_changed(PhysicsDirectBodyState3D *p_state) {
 			const real_t fraction = MIN(1, w.immersion / (2 * w.radius));
 			w.coating *= Math::exp(-dt * fraction * Math::abs(w.omega) * 0.48);
 		}
+	}
+	if (front_diff_locked || rear_diff_locked || center_diff_locked) {
+		solve_locks(dt);
+	}
+	for (Wheel &w : wheels) {
 		w.angle = Math::fposmod(w.angle + dt * w.omega, real_t(Math::TAU));
 	}
 }

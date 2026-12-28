@@ -1,5 +1,6 @@
 #pragma once
 
+#include "driveon_world.h"
 #include "scene/3d/physics/rigid_body_3d.h"
 
 // Four independent wheel stations in FL, FR, RL, RR order. Local -Z is forward.
@@ -54,9 +55,14 @@ class DriveOnVehicle3D : public RigidBody3D {
 	real_t rpm = 850;
 	real_t water_level = -10000;
 	Vector3 water_flow;
-	PackedVector4Array water_field;
-	Vector2i water_grid;
-	Vector2 water_scale;
+	Ref<DriveOnWaterField> water_resource;
+	bool front_diff_locked = false;
+	bool rear_diff_locked = false;
+	bool center_diff_locked = false;
+	bool low_range_enabled = false;
+	real_t low_range_multiplier = 2.72;
+	real_t hull_displacement_m3 = 0.74;
+	void solve_locks(real_t p_dt);
 	real_t lift_n = 0;
 	real_t max_water_depth = 0;
 
@@ -90,6 +96,20 @@ public:
 	real_t get_gear_reduction() const { return reduction; }
 	void set_front_torque_share(real_t p_value) { set_drivetrain(peak_torque, reduction, p_value); }
 	real_t get_front_torque_share() const { return front_share; }
+	void set_front_diff_locked(bool p_value) { front_diff_locked = p_value; }
+	bool get_front_diff_locked() const { return front_diff_locked; }
+	void set_rear_diff_locked(bool p_value) { rear_diff_locked = p_value; }
+	bool get_rear_diff_locked() const { return rear_diff_locked; }
+	void set_center_diff_locked(bool p_value) { center_diff_locked = p_value; }
+	bool get_center_diff_locked() const { return center_diff_locked; }
+	void set_low_range_enabled(bool p_value) { low_range_enabled = p_value; }
+	bool get_low_range_enabled() const { return low_range_enabled; }
+	void set_low_range_multiplier(real_t p_value);
+	real_t get_low_range_multiplier() const { return low_range_multiplier; }
+	void set_hull_displacement_m3(real_t p_value);
+	real_t get_hull_displacement_m3() const { return hull_displacement_m3; }
+	void set_water_resource(const Ref<DriveOnWaterField> &p_field);
+	Ref<DriveOnWaterField> get_water_resource() const { return water_resource; }
 	void set_water_body(real_t p_level, Vector3 p_flow_velocity);
 	void set_water_field(const PackedVector4Array &p_samples, Vector2i p_size, Vector2 p_span);
 	Vector4 sample_water(Vector3 p_world) const;

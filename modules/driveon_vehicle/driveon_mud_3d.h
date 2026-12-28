@@ -1,5 +1,6 @@
 #pragma once
 
+#include "driveon_world.h"
 #include "core/templates/hash_map.h"
 #include "scene/3d/physics/static_body_3d.h"
 #include "scene/resources/3d/height_map_shape_3d.h"
@@ -19,6 +20,10 @@ class DriveOnMud3D : public StaticBody3D {
 	Vector<float> base;
 	Vector2i origin;
 	Callable sampler;
+	Ref<DriveOnGroundConfig> ground_config;
+	void apply_ground_config();
+	void detach_ground_config();
+	void configure_samples(const PackedFloat32Array &p_heights, const PackedByteArray &p_materials, Vector2i p_lut_size, Vector2 p_world_size, Vector2i p_chunks, real_t p_water_level);
 	// Native C++ LUT sampler (zero GDScript callbacks during chunk shifts).
 	bool lut_valid = false;
 	// Inputs are immutable until the outstanding job is joined. The worker
@@ -106,6 +111,8 @@ protected:
 	void _notification(int p_what);
 
 public:
+	void set_ground_config(const Ref<DriveOnGroundConfig> &p_config);
+	Ref<DriveOnGroundConfig> get_ground_config() const { return ground_config; }
 	DriveOnMud3D();
 	~DriveOnMud3D() override;
 	void configure_ground(Callable p_sampler, Vector2i p_chunks, real_t p_water_level);

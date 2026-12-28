@@ -3,10 +3,14 @@
 
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/object/worker_thread_pool.h"
 
 void DriveOnMud3D::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("set_ground_config", "value"), &DriveOnMud3D::set_ground_config);
+	ClassDB::bind_method(D_METHOD("get_ground_config"), &DriveOnMud3D::get_ground_config);
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "ground_config", PROPERTY_HINT_RESOURCE_TYPE, "DriveOnGroundConfig"), "set_ground_config", "get_ground_config");
 	ClassDB::bind_method(D_METHOD("configure_ground", "sampler", "chunks", "water_level"), &DriveOnMud3D::configure_ground);
 	ClassDB::bind_method(D_METHOD("configure_ground_lut", "heights", "materials", "lut_size", "world_size", "chunks", "water_level"), &DriveOnMud3D::configure_ground_lut);
 	ClassDB::bind_method(D_METHOD("stream_ground", "focus"), &DriveOnMud3D::stream_ground);
@@ -82,6 +86,7 @@ DriveOnMud3D::DriveOnMud3D() {
 void DriveOnMud3D::configure_ground(Callable p_sampler, Vector2i p_chunks, real_t p_water_level) {
 	ERR_FAIL_COND(p_chunks.x < 1 || p_chunks.y < 1 || int64_t(p_chunks.x) * p_chunks.y > MAX_CHUNKS);
 	ERR_FAIL_COND(!Math::is_finite(p_water_level));
+	detach_ground_config();
 	join_ring();
 	for (int t = 0; t < TILES; ++t) {
 		remove_shape_owner(owners[t]);
@@ -107,7 +112,42 @@ void DriveOnMud3D::configure_ground(Callable p_sampler, Vector2i p_chunks, real_
 	shift(Vector2i(), true);
 }
 
+void DriveOnMud3D::detach_ground_config() {
+	if (ground_config.is_valid()) {
+		ground_config->disconnect_changed(callable_mp(this, &DriveOnMud3D::apply_ground_config));
+		ground_config.unref();
+	}
+}
+
+void DriveOnMud3D::set_ground_config(const Ref<DriveOnGroundConfig> &p_config) {
+	detach_ground_config();
+	if (p_config.is_null()) {
+		configure_ground(Callable(), Vector2i(3, 18), -10000);
+		return;
+	}
+	ground_config = p_config;
+	ground_config->connect_changed(callable_mp(this, &DriveOnMud3D::apply_ground_config));
+	apply_ground_config();
+}
+
+void DriveOnMud3D::apply_ground_config() {
+	// A resource edited in the Inspector may temporarily have mismatched arrays.
+	if (!ground_config->is_complete()) {
+		return;
+	}
+	if (is_inside_tree()) {
+		set_global_transform(ground_config->get_world_transform());
+	}
+	configure_samples(ground_config->get_heights(), ground_config->get_materials(), ground_config->get_grid_size(),
+			ground_config->get_world_size(), ground_config->get_active_chunks(), ground_config->get_pool_level());
+}
+
 void DriveOnMud3D::configure_ground_lut(const PackedFloat32Array &p_heights, const PackedByteArray &p_materials, Vector2i p_lut_size, Vector2 p_world_size, Vector2i p_chunks, real_t p_water_level) {
+	detach_ground_config();
+	configure_samples(p_heights, p_materials, p_lut_size, p_world_size, p_chunks, p_water_level);
+}
+
+void DriveOnMud3D::configure_samples(const PackedFloat32Array &p_heights, const PackedByteArray &p_materials, Vector2i p_lut_size, Vector2 p_world_size, Vector2i p_chunks, real_t p_water_level) {
 	const int64_t expected = int64_t(p_lut_size.x) * int64_t(p_lut_size.y);
 	ERR_FAIL_COND(p_lut_size.x < 2 || p_lut_size.y < 2 || p_heights.size() != expected || p_materials.size() != expected);
 	ERR_FAIL_COND(!p_world_size.is_finite() || p_world_size.x <= 1 || p_world_size.y <= 1);
@@ -630,6 +670,9 @@ void DriveOnMud3D::reset_soil() {
 }
 
 void DriveOnMud3D::_notification(int p_what) {
+	if (p_what == NOTIFICATION_ENTER_TREE && ground_config.is_valid() && ground_config->is_complete()) {
+		set_global_transform(ground_config->get_world_transform());
+	}
 	if (p_what == NOTIFICATION_EXIT_TREE) {
 		join_ring();
 	}

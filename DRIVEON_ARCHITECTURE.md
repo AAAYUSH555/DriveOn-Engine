@@ -33,9 +33,68 @@ In the rebuilt editor, add a **DriveOnVehicle3D** and a **CollisionShape3D** chi
 
 Save the vehicle branch as a scene to reuse it. The Inspector and the existing setup methods edit the same native state. The independent check saves and reloads all 35 tuning properties, then checks the actual physics wheel poses and pressures. Inputs, current wheel speed and working suspension compression stay transient. The lab's runtime scripts still set their own tuning. Existing scenes with no saved properties use the original defaults.
 
-## Engineering priorities
+## Using DriveOn Engine in a new project (GDScript & C#)
 
-1. Extend the new saved wheel setup with editor mount and suspension previews. Confirm generated C# wrappers after a full managed build.
-2. Give a new project a reusable ground resource and preview, then a shared water field with an explicit world transform. Replace the Valley shader's fixed 161-sample, 220 m assumptions before scaling to other worlds.
-3. Separate the winch from the Valley height sampler and make vehicle displacement configurable. Keep route layout and art in the project.
-4. Measure optimized builds before changing rendering. Validate a standalone desktop template first, then Android on a device. The editor's headless and GPU results do not prove export support.
+The fork registers five classes in [register_types.cpp](modules/driveon_vehicle/register_types.cpp) (`DriveOnGridResource`, `DriveOnGroundConfig`, `DriveOnWaterField`, `DriveOnVehicle3D`, `DriveOnMud3D`) plus the `DriveOnWheelGizmo` editor plugin (cyan rest line + wheel circle, orange compression travel stroke).
+
+### GDScript setup
+```gdscript
+var ground := DriveOnGroundConfig.new()
+ground.grid_size = Vector2i(33, 33)
+ground.world_size = Vector2(32, 32)
+ground.active_chunks = Vector2i(5, 5)
+ground.world_transform = Transform3D(Basis(Vector3.UP, 0.0), Vector3.ZERO)
+ground.heights = heights_f32
+ground.materials = materials_u8 # bits 0..1: mud/sand/snow/dirt, bit 7: open water
+
+var mud := DriveOnMud3D.new()
+mud.ground_config = ground
+add_child(mud)
+
+var water := DriveOnWaterField.new()
+water.grid_size = Vector2i(33, 33)
+water.world_size = Vector2(32, 32)
+water.samples = flow_vec4 # (flow_x, surface_y, flow_z, signed_depth)
+
+var car := DriveOnVehicle3D.new()
+car.water_resource = water
+car.front_diff_locked = true
+car.rear_diff_locked = true
+car.center_diff_locked = true
+car.low_range_enabled = true
+car.hull_displacement_m3 = 0.74
+```
+
+### C# setup
+Reference the rebuilt `bin/GodotSharp/Api/Release/GodotSharp.dll` (or `Godot.NET.Sdk.4.7.2` from `bin/`). Generated wrappers live under `modules/mono/glue/GodotSharp/GodotSharp/Generated/GodotObjects/DriveOn*.cs`:
+```csharp
+var wf = new DriveOnWaterField { GridSize = new Vector2I(2, 2), WorldSize = new Vector2(10, 10) };
+var gc = new DriveOnGroundConfig { GridSize = new Vector2I(2, 2), WorldSize = new Vector2(10, 10) };
+var mud = new DriveOnMud3D { GroundConfig = gc };
+var car = new DriveOnVehicle3D
+{
+    FrontDiffLocked = true,
+    RearDiffLocked = true,
+    CenterDiffLocked = true,
+    LowRangeEnabled = true,
+    LowRangeMultiplier = 2.72f,
+    HullDisplacementM3 = 1.2f,
+    WaterResource = wf,
+    FrontLeftTyrePressure = 20.0f,
+};
+```
+
+## Verification status (`4.7.2.stable.mono.driveon.033c1fb44`)
+
+- `samples/independent/verify.gd` — **PASS** (`CORE_CHECK failures=0`, 35/35 base tuning fields, mud cut, eviction restore, unsupported buoyancy lift `10,614 N` / drift `1.04 m/s`).
+- `samples/independent/verify_core_ext.gd` — **PASS** (`CORE_EXT_DONE failures=0`, diff locks `[8.61, 8.61]` vs open `[84.24, 2.29] rad/s`, low-range torque `262.0 → 894.9 Nm`, hull buoyancy `3,362 → 19,042 N`, yaw+translation `DriveOnWaterField` & `DriveOnGroundConfig`, scene persistence).
+- Standalone C# smoke build (`Smoke.csproj` against `GodotSharp.dll`) — **PASS** (`0 Warning(s), 0 Error(s)`).
+- Headless `vehicle_lab` checks — **12/12 PASS** (`check_detail`, `check_erosion`, `check_flow`, `check_ground`, `check_lod`, `check_mud`, `check_recovery`, `check_rivers`, `check_stream`, `check_tyres`, `check_valley`, `check_weather`).
+
+## Remaining gaps
+
+1. **Standalone Windows and Android export templates** containing `module_driveon_vehicle` are not yet built or tested.
+2. **GPU visual test `check_tread.gd`** requires a rendering window (`frame_post_draw`) and was not run in this headless batch.
+3. **Editor preview scope:** `DriveOnWheelGizmo` draws wheel mounts, radii, rest length, and travel; `DriveOnGroundConfig` / `DriveOnWaterField` do not yet have viewport gizmos or Terrain3D adapters.
+4. **Water & valley assumptions:** `vehicle_lab/valley.gdshader` still expects its own baked `161×161 / 220 m` island layout; fresh projects supply their own visual mesh and shader.
+5. **Android device testing** and C# runtime execution inside an exported binary remain unverified.
